@@ -1,0 +1,7 @@
+bin/
+obj/
+*.user
+*.suo
+*.old_*
+.vs/
+test_*.json
