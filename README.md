@@ -68,22 +68,6 @@
 
 ---
 
-## 🚀 Запуск и сборка
-
-### Готовый запуск
-Приложение собирается в один автономный файл `bin\Release\VibranceMaster.exe` (~162 КБ) и не требует установки .NET SDK или сторонних библиотек (используется встроенный в Windows 10/11 `.NET Framework 4.8`).
-
-### Сборка из исходников
-Клонируйте репозиторий и выполните в PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
-```
-
-Готовый файл появится в `bin\Release\VibranceMaster.exe`.
-
----
-
 ## 📁 Структура проекта
 
 ```text
