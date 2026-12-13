@@ -94,3 +94,9 @@ VibranceMaster/
 ├── generate_icon.ps1              # Генератор иконки app.ico
 └── VibranceMaster.csproj          # Файл проекта C# / WPF
 ```
+
+---
+
+<p align="center">
+  <sub>🤖 Проект создан с использованием искусственного интеллекта.</sub>
+</p>
