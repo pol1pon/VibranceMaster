@@ -537,7 +537,7 @@ namespace VibranceMaster.UI
             Grid.SetRow(contextHost, 2);
             sideGrid.Children.Add(contextHost);
 
-            // Bottom Action Area (optional Update Banner + Action Button + subtle v1.1.0)
+            // Bottom Action Area (optional Update Banner + Action Button + subtle v1.1.1)
             Border bottomWrap = new Border
             {
                 BorderBrush = Theme.BorderSubtle,

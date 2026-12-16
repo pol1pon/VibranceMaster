@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.1.0-0F1117?style=for-the-badge&color=FF6B1A" alt="v1.1.0" />
+  <img src="https://img.shields.io/badge/Version-v1.1.1-0F1117?style=for-the-badge&color=FF6B1A" alt="v1.1.1" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-0F1117?style=for-the-badge&logo=windows&logoColor=FF6B1A" alt="Windows" />
   <img src="https://img.shields.io/badge/GPU-NVIDIA%20%2B%20AMD-101A30?style=for-the-badge&color=FF6B1A" alt="NVIDIA + AMD" />
   <img src="https://img.shields.io/badge/Stack-C%23%20%2F%20WPF%20(.NET%204.8)-101A30?style=for-the-badge&color=38BDF8" alt="C# WPF" />

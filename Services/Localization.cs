@@ -250,7 +250,7 @@ namespace VibranceMaster.Services
             { "ProfilesNoTargetDisplay", "Enable at least one target display above to configure color calibration." },
             { "ProfilesPrimaryTag", " (Primary)" },
             { "ProfilesColorCalibration", "Color Calibration" },
-            { "ProfilesVibranceLabel", "Digital Vibrance / Saturation" },
+            { "ProfilesVibranceLabel", "Vibrance" },
             { "ProfilesVibranceSub", "NVAPI • ADL2 | Range 50% – 100%" },
             { "ProfilesContrastLabel", "Contrast" },
             { "ProfilesContrastSub", "Range -50 .. +50" },
