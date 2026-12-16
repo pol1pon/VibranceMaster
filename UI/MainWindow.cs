@@ -4,12 +4,16 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Shell;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -26,31 +30,58 @@ namespace VibranceMaster.UI
         private readonly WindowMonitorService _monitorService;
         private readonly TrayIconService _trayService;
 
-        // Sidebar navigation & status
+        // Window Chrome & TitleBar
+        private Border _windowRootBorder;
         private ImageSource _appIconSource;
+        private Border _titleStatusBadge;
+        private Ellipse _titleStatusDot;
+        private TextBlock _titleStatusText;
+        private Border _titleUpdateBadge;
+        private TextBlock _titleUpdateText;
+        private Button _maxRestoreBtn;
+
+        // Left Sidebar
         private Border[] _navButtons;
         private Border[] _navIndicators;
+        private UIElement[] _navIcons;
         private TextBlock[] _navLabels;
-        private TextBlock _sidebarGpuText;
-        private Ellipse _statusDot;
-        private TextBlock _statusLabel;
-        private CheckBox _masterToggleSwitch;
+        private Border _sidebarDivider;
+        private TextBlock _sidebarContextHeader;
+        private ScrollViewer _sidebarListScroll;
+        private StackPanel _sidebarListPanel;
+        private Border _sidebarUpdateBanner;
+        private TextBlock _sidebarUpdateTitle;
+        private TextBlock _sidebarUpdateSub;
+        private Button _sidebarBottomBtn;
+        private TextBlock _sidebarVersionLabel;
+        private int _activeTabIndex;
 
-        // Views
-        private UIElement _profilesView;
-        private UIElement _monitorsView;
-        private UIElement _settingsView;
+        // Update Checker State
+        private bool _updateCheckStarted;
+        private string _availableUpdateTag;
+        private string _availableUpdateUrl;
 
-        // Profiles tab
-        private StackPanel _profileListPanel;
-        private ContentControl _profileEditorHost;
+        // Main Content Views
+        private ContentControl _profilesViewHost;
+        private ContentControl _monitorsViewHost;
+        private ContentControl _settingsViewHost;
+        private int _tabTransitionGeneration;
+
+        // Profiles State
         private GameProfile _selectedProfile;
         private DispatcherTimer _previewTimer;
         private Button _activeTestButton;
+        private string _activeTestRestoreText;
 
-        // Monitors tab
-        private TextBlock _gpuBackendLabel;
-        private StackPanel _monitorsListPanel;
+        // Monitors State
+        private int _selectedMonitorIndex;
+        private MonitorSetting _monitorRevertSnapshot;
+        private readonly List<IdentifyOverlayWindow> _identifyWindows = new List<IdentifyOverlayWindow>();
+        private DispatcherTimer _identifyTimer;
+
+        // Settings State
+        private Border _settingsServiceBadge;
+        private TextBlock _settingsServiceText;
 
         private bool _allowClose;
         private bool _shownTrayTipOnce;
@@ -63,17 +94,28 @@ namespace VibranceMaster.UI
             _trayService = trayService;
 
             Title = "VibranceMaster";
-            Width = 840;
-            Height = 540;
-            MinWidth = 740;
-            MinHeight = 480;
+            Width = 980;
+            Height = 660;
+            MinWidth = 880;
+            MinHeight = 580;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            WindowStyle = WindowStyle.SingleBorderWindow;
+            ResizeMode = ResizeMode.CanResize;
             Background = Theme.BgWindowBrush;
             Foreground = Theme.TextPrimary;
             Theme.ApplySmoothTypography(this);
 
-            SourceInitialized += delegate { Theme.EnableDarkTitleBar(this); };
-            Loaded += delegate { Theme.AnimateFadeOnly(this, 0.0, 170); };
+            WindowChrome chrome = new WindowChrome();
+            chrome.CaptionHeight = 38;
+            chrome.ResizeBorderThickness = new Thickness(6);
+            chrome.GlassFrameThickness = new Thickness(0);
+            chrome.UseAeroCaptionButtons = false;
+            chrome.CornerRadius = new CornerRadius(8);
+            WindowChrome.SetWindowChrome(this, chrome);
+
+            SourceInitialized += OnSourceInitialized;
+            StateChanged += OnWindowStateChanged;
+            Loaded += OnWindowLoaded;
             Closing += OnWindowClosing;
 
             LoadWindowIcon();
@@ -86,11 +128,62 @@ namespace VibranceMaster.UI
                 _selectedProfile = _settings.Profiles[0];
             }
 
-            RefreshProfileList();
-            RefreshProfileEditor();
-            RefreshMonitorsList();
             _trayService.RebuildProfilesMenu(_settings.Profiles);
             SwitchTab(0);
+        }
+
+        private void OnWindowLoaded(object sender, RoutedEventArgs e)
+        {
+            Theme.AnimateFadeOnly(this, 0.0, 220);
+            if (!_updateCheckStarted)
+            {
+                _updateCheckStarted = true;
+                UpdateCheckerService.CheckForUpdatesAsync(delegate(string latestTag, string releaseUrl)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        _availableUpdateTag = latestTag;
+                        _availableUpdateUrl = string.IsNullOrEmpty(releaseUrl) ? UpdateCheckerService.ReleasesUrl : releaseUrl;
+                        UpdateNotificationVisuals();
+                    }));
+                });
+            }
+        }
+
+        private void OpenReleasesPage()
+        {
+            try
+            {
+                string url = string.IsNullOrEmpty(_availableUpdateUrl) ? UpdateCheckerService.ReleasesUrl : _availableUpdateUrl;
+                Process.Start(url);
+            }
+            catch
+            {
+            }
+        }
+
+        private void UpdateNotificationVisuals()
+        {
+            bool hasUpdate = !string.IsNullOrEmpty(_availableUpdateTag);
+            if (_titleUpdateBadge != null && _titleUpdateText != null)
+            {
+                _titleUpdateText.Text = hasUpdate ? "↑ " + Loc.F("UpdateBadgeShort", _availableUpdateTag) : string.Empty;
+                _titleUpdateBadge.Visibility = hasUpdate ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (_sidebarUpdateBanner != null && _sidebarUpdateTitle != null && _sidebarUpdateSub != null)
+            {
+                _sidebarUpdateTitle.Text = hasUpdate ? "↑ " + Loc.F("UpdateAvailableTitle", _availableUpdateTag) : string.Empty;
+                _sidebarUpdateSub.Text = Loc.T("UpdateAvailableSub");
+                _sidebarUpdateBanner.Visibility = (hasUpdate && _activeTabIndex == 2) ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+
+        private void ApplyLanguageLive()
+        {
+            BuildLayout();
+            SwitchTab(_activeTabIndex);
+            UpdateNotificationVisuals();
+            _monitorService.EvaluateNow(false);
         }
 
         private void LoadWindowIcon()
@@ -111,112 +204,419 @@ namespace VibranceMaster.UI
             }
         }
 
+        private void OnSourceInitialized(object sender, EventArgs e)
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                HwndSource src = HwndSource.FromHwnd(hwnd);
+                if (src != null)
+                {
+                    src.AddHook(WndProc);
+                }
+            }
+        }
+
+        private void OnWindowStateChanged(object sender, EventArgs e)
+        {
+            if (_windowRootBorder == null) return;
+
+            if (WindowState == WindowState.Maximized)
+            {
+                int framePx = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                double scaleX = 1.0;
+                double scaleY = 1.0;
+                try
+                {
+                    PresentationSource src = PresentationSource.FromVisual(this);
+                    if (src != null && src.CompositionTarget != null)
+                    {
+                        scaleX = src.CompositionTarget.TransformFromDevice.M11;
+                        scaleY = src.CompositionTarget.TransformFromDevice.M22;
+                    }
+                }
+                catch
+                {
+                }
+                double padX = framePx * scaleX;
+                double padY = framePx * scaleY;
+                _windowRootBorder.BorderThickness = new Thickness(0);
+                _windowRootBorder.Padding = new Thickness(padX, padY, padX, padY);
+            }
+            else
+            {
+                _windowRootBorder.BorderThickness = new Thickness(1);
+                _windowRootBorder.Padding = new Thickness(0);
+            }
+        }
+
         private void BuildLayout()
         {
-            Grid root = new Grid();
-            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(168) }); // RustTweaker-style left sidebar
-            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // Main content
+            Grid shell = new Grid();
+            shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
+            shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            // 1. Left Navigation Sidebar
+            // 1. Custom TitleBar (38px, #13161F)
+            Border titleBar = BuildTitleBar();
+            Grid.SetRow(titleBar, 0);
+            shell.Children.Add(titleBar);
+
+            // 2. Main Body (Sidebar 220px + Content *)
+            Grid body = new Grid();
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            Border sidebar = BuildSidebar();
+            Grid.SetColumn(sidebar, 0);
+            body.Children.Add(sidebar);
+
+            Grid contentHost = new Grid();
+            contentHost.Background = Theme.BgWindow;
+            _profilesViewHost = new ContentControl { Visibility = Visibility.Collapsed };
+            _monitorsViewHost = new ContentControl { Visibility = Visibility.Collapsed };
+            _settingsViewHost = new ContentControl { Visibility = Visibility.Collapsed };
+            contentHost.Children.Add(_profilesViewHost);
+            contentHost.Children.Add(_monitorsViewHost);
+            contentHost.Children.Add(_settingsViewHost);
+
+            Grid.SetColumn(contentHost, 1);
+            body.Children.Add(contentHost);
+
+            Grid.SetRow(body, 1);
+            shell.Children.Add(body);
+
+            _windowRootBorder = new Border
+            {
+                Background = Theme.BgWindow,
+                BorderBrush = Theme.BorderSubtle,
+                BorderThickness = new Thickness(WindowState == WindowState.Maximized ? 7 : 1),
+                SnapsToDevicePixels = false,
+                Child = shell
+            };
+
+            Content = _windowRootBorder;
+        }
+
+        private Border BuildTitleBar()
+        {
+            Border bar = new Border
+            {
+                Background = Theme.BgTitleBar,
+                BorderBrush = Theme.BorderSubtle,
+                BorderThickness = new Thickness(0, 0, 0, 1)
+            };
+
+            Grid g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            // Left: Minimalist Title + Version + Divider + Status
+            StackPanel left = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(16, 0, 0, 0)
+            };
+
+            left.Children.Add(new TextBlock
+            {
+                Text = "VibranceMaster",
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Foreground = Theme.BrushFromHex("#94A3B8"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            left.Children.Add(new TextBlock
+            {
+                Text = "v" + UpdateCheckerService.CurrentVersion,
+                FontSize = 11.5,
+                Foreground = Theme.TextMuted,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0)
+            });
+
+            left.Children.Add(new Border
+            {
+                Width = 1,
+                Height = 12,
+                Background = Theme.BrushFromHex("#262D3E"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12, 0, 12, 0)
+            });
+
+            StackPanel badgeContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _titleStatusDot = new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = Theme.EmeraldText,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 1, 6, 0)
+            };
+            _titleStatusText = new TextBlock
+            {
+                Text = _settings.IsMonitoringEnabled ? Loc.T("TitleStatusActive").Replace("● ", "") : Loc.T("TitleStatusPaused").Replace("● ", ""),
+                FontSize = 11.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = Theme.EmeraldText,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            badgeContent.Children.Add(_titleStatusDot);
+            badgeContent.Children.Add(_titleStatusText);
+
+            _titleStatusBadge = new Border
+            {
+                Background = System.Windows.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(2, 2, 4, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                Child = badgeContent
+            };
+            WindowChrome.SetIsHitTestVisibleInChrome(_titleStatusBadge, true);
+            _titleStatusBadge.MouseLeftButtonDown += delegate { ToggleMonitoring(); };
+            left.Children.Add(_titleStatusBadge);
+
+            _titleUpdateText = new TextBlock
+            {
+                Text = string.Empty,
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.AccentOrange,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _titleUpdateBadge = new Border
+            {
+                Background = Theme.AccentOrangeSoftBg,
+                BorderBrush = Theme.BrushFromHex("#44FF6B1A"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(9, 2.5, 9, 2.5),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                SnapsToDevicePixels = false,
+                Cursor = Cursors.Hand,
+                Visibility = Visibility.Collapsed,
+                Child = _titleUpdateText
+            };
+            WindowChrome.SetIsHitTestVisibleInChrome(_titleUpdateBadge, true);
+            _titleUpdateBadge.MouseLeftButtonDown += delegate { OpenReleasesPage(); };
+            left.Children.Add(_titleUpdateBadge);
+
+            Grid.SetColumn(left, 0);
+            g.Children.Add(left);
+
+            // Right: Window buttons
+            StackPanel right = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Stretch
+            };
+
+            Button minBtn = Theme.CreateTitleBarButton("minimize", false);
+            WindowChrome.SetIsHitTestVisibleInChrome(minBtn, true);
+            minBtn.Click += delegate { WindowState = WindowState.Minimized; };
+            right.Children.Add(minBtn);
+
+            _maxRestoreBtn = Theme.CreateTitleBarButton("maximize", false);
+            WindowChrome.SetIsHitTestVisibleInChrome(_maxRestoreBtn, true);
+            _maxRestoreBtn.Click += delegate
+            {
+                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            };
+            right.Children.Add(_maxRestoreBtn);
+
+            Button closeBtn = Theme.CreateTitleBarButton("close", true);
+            WindowChrome.SetIsHitTestVisibleInChrome(closeBtn, true);
+            closeBtn.Click += delegate { Close(); };
+            right.Children.Add(closeBtn);
+
+            Grid.SetColumn(right, 1);
+            g.Children.Add(right);
+
+            bar.Child = g;
+            UpdateTitleStatusBadge(null, !_settings.IsMonitoringEnabled);
+            return bar;
+        }
+
+        private Border BuildSidebar()
+        {
             Border sidebar = new Border
             {
                 Background = Theme.BgSidebar,
                 BorderBrush = Theme.BorderSubtle,
-                BorderThickness = new Thickness(0, 0, 1, 0),
-                Padding = new Thickness(12, 16, 12, 14)
+                BorderThickness = new Thickness(0, 0, 1, 0)
             };
 
             Grid sideGrid = new Grid();
-            sideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Brand
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Nav tabs
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Contextual list
+            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Bottom action
 
-            // Vertical nav list
-            StackPanel navStack = new StackPanel();
+            // Brand header
+            StackPanel brandRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(14, 16, 14, 16)
+            };
+            UIElement prismLogo = Theme.CreateAnimatedPrismLogo(38);
+            if (prismLogo is FrameworkElement)
+            {
+                ((FrameworkElement)prismLogo).Margin = new Thickness(0, 0, 12, 0);
+                ((FrameworkElement)prismLogo).VerticalAlignment = VerticalAlignment.Center;
+            }
+            brandRow.Children.Add(prismLogo);
+            brandRow.Children.Add(new TextBlock
+            {
+                Text = "VibranceMaster",
+                FontSize = 16,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            Grid.SetRow(brandRow, 0);
+            sideGrid.Children.Add(brandRow);
+
+            // Navigation 3 tabs
+            StackPanel navStack = new StackPanel { Margin = new Thickness(10, 0, 10, 8) };
             _navButtons = new Border[3];
             _navIndicators = new Border[3];
+            _navIcons = new UIElement[3];
             _navLabels = new TextBlock[3];
 
-            navStack.Children.Add(CreateNavItem("Игры", "◈", 0));
-            navStack.Children.Add(CreateNavItem("Мониторы", "◫", 1));
-            navStack.Children.Add(CreateNavItem("Настройки", "⚙", 2));
-
-            Grid.SetRow(navStack, 0);
+            navStack.Children.Add(CreateNavItem(Loc.T("NavProfiles"), "profiles", 0));
+            navStack.Children.Add(CreateNavItem(Loc.T("NavMonitors"), "monitors", 1));
+            navStack.Children.Add(CreateNavItem(Loc.T("NavSettings"), "settings", 2));
+            Grid.SetRow(navStack, 1);
             sideGrid.Children.Add(navStack);
 
-            // Bottom sidebar status + Auto toggle card
-            StackPanel statusStack = new StackPanel();
+            // Contextual Middle Section
+            Grid contextHost = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+            contextHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            contextHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            _sidebarGpuText = new TextBlock
+            _sidebarDivider = new Border
             {
-                Text = _vibranceManager.GetBackendStatusText(),
+                Height = 1,
+                Background = Theme.BorderSubtle,
+                Margin = new Thickness(14, 0, 14, 12)
+            };
+
+            StackPanel contextTop = new StackPanel();
+            contextTop.Children.Add(_sidebarDivider);
+
+            _sidebarContextHeader = new TextBlock
+            {
+                Text = Loc.T("SidebarGamesHeader"),
                 FontSize = 10.5,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = Theme.AccentOrangeLight,
-                Margin = new Thickness(0, 0, 0, 6)
+                Foreground = Theme.TextMuted,
+                Margin = new Thickness(16, 0, 16, 8)
             };
-            statusStack.Children.Add(_sidebarGpuText);
+            contextTop.Children.Add(_sidebarContextHeader);
+            Grid.SetRow(contextTop, 0);
+            contextHost.Children.Add(contextTop);
 
-            StackPanel statusRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-            _statusDot = new Ellipse { Width = 7, Height = 7, Fill = Theme.TextMuted, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
-            _statusLabel = new TextBlock
+            Grid listAndInfo = new Grid();
+            _sidebarListScroll = new ScrollViewer
             {
-                Text = "Рабочий стол",
-                FontSize = 11.5,
-                Foreground = Theme.TextSecondary,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 112
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Padding = new Thickness(10, 0, 10, 0)
             };
-            statusRow.Children.Add(_statusDot);
-            statusRow.Children.Add(_statusLabel);
-            statusStack.Children.Add(statusRow);
+            _sidebarListScroll.Resources[typeof(ScrollBar)] = Theme.GetDarkScrollBarStyle();
+            _sidebarListPanel = new StackPanel();
+            _sidebarListScroll.Content = _sidebarListPanel;
+            listAndInfo.Children.Add(_sidebarListScroll);
 
-            _masterToggleSwitch = Theme.CreateToggleSwitch("Авто", _settings.IsMonitoringEnabled);
-            _masterToggleSwitch.FontSize = 12.5;
-            _masterToggleSwitch.Click += delegate { ToggleMonitoring(); };
-            statusStack.Children.Add(_masterToggleSwitch);
+            Grid.SetRow(listAndInfo, 1);
+            contextHost.Children.Add(listAndInfo);
 
-            Border statusCard = new Border
+            Grid.SetRow(contextHost, 2);
+            sideGrid.Children.Add(contextHost);
+
+            // Bottom Action Area (optional Update Banner + Action Button + subtle v1.1.0)
+            Border bottomWrap = new Border
             {
-                Background = Theme.BgCard,
                 BorderBrush = Theme.BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(11, 10, 11, 10),
-                Child = statusStack
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(12, 10, 12, 12)
             };
-            Grid.SetRow(statusCard, 1);
-            sideGrid.Children.Add(statusCard);
+            StackPanel bottomStack = new StackPanel();
+
+            StackPanel updInner = new StackPanel();
+            _sidebarUpdateTitle = new TextBlock
+            {
+                Text = string.Empty,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.AccentOrange,
+                TextWrapping = TextWrapping.Wrap
+            };
+            _sidebarUpdateSub = new TextBlock
+            {
+                Text = Loc.T("UpdateAvailableSub"),
+                FontSize = 10.5,
+                Foreground = Theme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            updInner.Children.Add(_sidebarUpdateTitle);
+            updInner.Children.Add(_sidebarUpdateSub);
+
+            _sidebarUpdateBanner = new Border
+            {
+                Background = Theme.AccentOrangeSoftBg,
+                BorderBrush = Theme.BrushFromHex("#44FF6B1A"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 10),
+                SnapsToDevicePixels = false,
+                Cursor = Cursors.Hand,
+                Visibility = Visibility.Collapsed,
+                Child = updInner
+            };
+            _sidebarUpdateBanner.MouseLeftButtonDown += delegate { OpenReleasesPage(); };
+            bottomStack.Children.Add(_sidebarUpdateBanner);
+
+            _sidebarBottomBtn = Theme.CreateButton(Loc.T("SidebarAddGame"), false);
+            _sidebarBottomBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            Theme.AttachOrangeHoverGlow(_sidebarBottomBtn);
+            _sidebarBottomBtn.Click += OnSidebarBottomButtonClick;
+            bottomStack.Children.Add(_sidebarBottomBtn);
+
+            _sidebarVersionLabel = new TextBlock
+            {
+                Text = "v" + UpdateCheckerService.CurrentVersion,
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 8, 0, 0),
+                Visibility = Visibility.Collapsed
+            };
+            bottomStack.Children.Add(_sidebarVersionLabel);
+
+            bottomWrap.Child = bottomStack;
+            Grid.SetRow(bottomWrap, 3);
+            sideGrid.Children.Add(bottomWrap);
 
             sidebar.Child = sideGrid;
-            Grid.SetColumn(sidebar, 0);
-            root.Children.Add(sidebar);
-
-            // 2. Main Content Host
-            Grid contentHost = new Grid { Margin = new Thickness(16) };
-            _profilesView = BuildProfilesView();
-            _monitorsView = BuildMonitorsView();
-            _settingsView = BuildSettingsView();
-
-            contentHost.Children.Add(_profilesView);
-            contentHost.Children.Add(_monitorsView);
-            contentHost.Children.Add(_settingsView);
-
-            Grid.SetColumn(contentHost, 1);
-            root.Children.Add(contentHost);
-
-            Content = root;
+            return sidebar;
         }
 
-        private Border CreateNavItem(string title, string glyph, int index)
+        private Border CreateNavItem(string title, string iconKey, int index)
         {
             Border item = new Border
             {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(8, 9, 10, 9),
-                Margin = new Thickness(0, 0, 0, 6),
+                CornerRadius = new CornerRadius(7),
                 BorderThickness = new Thickness(1),
                 BorderBrush = System.Windows.Media.Brushes.Transparent,
+                Padding = new Thickness(0, 8, 8, 8),
+                Margin = new Thickness(0, 0, 0, 4),
+                Background = System.Windows.Media.Brushes.Transparent,
                 Cursor = Cursors.Hand
             };
 
@@ -228,25 +628,23 @@ namespace VibranceMaster.UI
             Border indicator = new Border
             {
                 Width = 3,
-                Height = 16,
-                CornerRadius = new CornerRadius(1.5),
+                Height = 18,
+                CornerRadius = new CornerRadius(0, 2, 2, 0),
                 Background = Theme.AccentOrange,
-                Margin = new Thickness(0, 0, 9, 0),
+                Margin = new Thickness(0, 0, 10, 0),
                 Visibility = Visibility.Hidden
             };
             Grid.SetColumn(indicator, 0);
             g.Children.Add(indicator);
 
-            TextBlock iconTb = new TextBlock
+            UIElement iconEl = Theme.CreateNavIcon(iconKey, Theme.TextSecondary);
+            if (iconEl is FrameworkElement)
             {
-                Text = glyph,
-                FontSize = 13.5,
-                Foreground = Theme.TextSecondary,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0)
-            };
-            Grid.SetColumn(iconTb, 1);
-            g.Children.Add(iconTb);
+                ((FrameworkElement)iconEl).VerticalAlignment = VerticalAlignment.Center;
+                ((FrameworkElement)iconEl).Margin = new Thickness(0, 0, 10, 0);
+            }
+            Grid.SetColumn(iconEl, 1);
+            g.Children.Add(iconEl);
 
             TextBlock textTb = new TextBlock
             {
@@ -260,273 +658,316 @@ namespace VibranceMaster.UI
             g.Children.Add(textTb);
 
             item.Child = g;
-            item.Tag = iconTb;
             item.MouseLeftButtonDown += delegate { SwitchTab(index); };
 
             _navButtons[index] = item;
             _navIndicators[index] = indicator;
+            _navIcons[index] = iconEl;
             _navLabels[index] = textTb;
 
             return item;
         }
 
+
+        private void OnSidebarBottomButtonClick(object sender, RoutedEventArgs e)
+        {
+            if (_activeTabIndex == 0)
+            {
+                AddProfileFromRunning();
+            }
+            else if (_activeTabIndex == 1)
+            {
+                RefreshDisplays();
+            }
+            else
+            {
+                try
+                {
+                    Process.Start("https://github.com/pol1pon/VibranceMaster");
+                }
+                catch
+                {
+                }
+            }
+        }
+
         private void SwitchTab(int index)
         {
-            _profilesView.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
-            _monitorsView.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
-            _settingsView.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
+            _tabTransitionGeneration++;
+            int gen = _tabTransitionGeneration;
+
+            ContentControl[] hosts = new ContentControl[] { _profilesViewHost, _monitorsViewHost, _settingsViewHost };
+            ContentControl oldHost = null;
+            for (int i = 0; i < hosts.Length; i++)
+            {
+                if (i != index && hosts[i].Visibility == Visibility.Visible)
+                {
+                    oldHost = hosts[i];
+                }
+            }
+            ContentControl newHost = hosts[index];
+
+            _activeTabIndex = index;
 
             for (int i = 0; i < 3; i++)
             {
                 bool active = (i == index);
-                _navButtons[i].Background = active ? Theme.GlassActiveNavBrush : System.Windows.Media.Brushes.Transparent;
-                _navButtons[i].BorderBrush = active ? Theme.BrushFromHex("#44FF6B1A") : System.Windows.Media.Brushes.Transparent;
+                _navButtons[i].Background = active ? Theme.AccentOrangeSoftBg : System.Windows.Media.Brushes.Transparent;
+                _navButtons[i].BorderBrush = active ? Theme.BrushFromHex("#38FF6B1A") : System.Windows.Media.Brushes.Transparent;
                 _navIndicators[i].Visibility = active ? Visibility.Visible : Visibility.Hidden;
-                _navLabels[i].Foreground = active ? Theme.TextPrimary : Theme.TextSecondary;
+                Theme.SetNavIconBrush(_navIcons[i], active ? Theme.AccentOrange : Theme.TextSecondary);
+                _navLabels[i].Foreground = active ? Theme.AccentOrange : Theme.TextSecondary;
                 _navLabels[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
+            }
 
-                TextBlock iconTb = _navButtons[i].Tag as TextBlock;
-                if (iconTb != null)
+            for (int i = 0; i < hosts.Length; i++)
+            {
+                if (hosts[i] != oldHost && hosts[i] != newHost)
                 {
-                    iconTb.Foreground = active ? Theme.AccentOrange : Theme.TextMuted;
+                    hosts[i].BeginAnimation(UIElement.OpacityProperty, null);
+                    hosts[i].Visibility = Visibility.Collapsed;
                 }
             }
 
-            if (index == 1)
+            newHost.BeginAnimation(UIElement.OpacityProperty, null);
+            newHost.RenderTransform = null;
+            newHost.IsHitTestVisible = true;
+
+            bool animateTransition = (oldHost != null);
+            newHost.Opacity = animateTransition ? 0.0 : 1.0;
+            newHost.Visibility = Visibility.Visible;
+            Panel.SetZIndex(newHost, 1);
+
+            if (index == 0)
             {
-                RefreshMonitorsList();
+                _sidebarDivider.Visibility = Visibility.Visible;
+                _sidebarContextHeader.Visibility = Visibility.Visible;
+                _sidebarContextHeader.Text = Loc.T("SidebarGamesHeader");
+                _sidebarListScroll.Visibility = Visibility.Visible;
+                _sidebarBottomBtn.Content = Loc.T("SidebarAddGame");
+                _sidebarVersionLabel.Visibility = Visibility.Collapsed;
+                UpdateNotificationVisuals();
+                RefreshSidebarForTab();
+                RefreshProfileEditor();
+            }
+            else if (index == 1)
+            {
+                _sidebarDivider.Visibility = Visibility.Visible;
+                _sidebarContextHeader.Visibility = Visibility.Visible;
+                _sidebarContextHeader.Text = Loc.T("SidebarDisplaysHeader");
+                _sidebarListScroll.Visibility = Visibility.Visible;
+                _sidebarBottomBtn.Content = Loc.T("SidebarRefreshDisplays");
+                _sidebarVersionLabel.Visibility = Visibility.Collapsed;
+                UpdateNotificationVisuals();
+                RefreshSidebarForTab();
+                RefreshMonitorsView();
+            }
+            else
+            {
+                _sidebarDivider.Visibility = Visibility.Collapsed;
+                _sidebarContextHeader.Visibility = Visibility.Collapsed;
+                _sidebarListScroll.Visibility = Visibility.Collapsed;
+                _sidebarBottomBtn.Content = Loc.T("SidebarGitHub");
+                _sidebarVersionLabel.Visibility = Visibility.Visible;
+                UpdateNotificationVisuals();
+                RefreshSettingsView();
             }
 
-            UIElement activeView = index == 0 ? _profilesView : (index == 1 ? _monitorsView : _settingsView);
-            Theme.AnimateFadeSlide(activeView, 10.0, 175);
+            newHost.UpdateLayout();
+
+            if (animateTransition)
+            {
+                ContentControl capturedOld = oldHost;
+                Panel.SetZIndex(capturedOld, 0);
+                capturedOld.IsHitTestVisible = false;
+                DoubleAnimation fadeOut = new DoubleAnimation(0.0, new Duration(TimeSpan.FromMilliseconds(160)));
+                fadeOut.EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut };
+                fadeOut.Completed += delegate
+                {
+                    if (capturedOld != hosts[_activeTabIndex])
+                    {
+                        capturedOld.Visibility = Visibility.Collapsed;
+                    }
+                };
+                capturedOld.BeginAnimation(UIElement.OpacityProperty, fadeOut);
+
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
+                {
+                    if (gen != _tabTransitionGeneration) return;
+                    Theme.AnimateFadeRise(newHost, 12.0, 260);
+                }));
+            }
+        }
+
+        private void RefreshSidebarForTab()
+        {
+            _sidebarListPanel.Children.Clear();
+
+            if (_activeTabIndex == 0)
+            {
+                if (_settings.Profiles.Count == 0)
+                {
+                    _sidebarListPanel.Children.Add(new TextBlock
+                    {
+                        Text = Loc.T("ProfilesNoProfileSub"),
+                        Foreground = Theme.TextMuted,
+                        FontSize = 11.5,
+                        Margin = new Thickness(6, 10, 6, 0),
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                    return;
+                }
+
+                foreach (GameProfile profile in _settings.Profiles)
+                {
+                    GameProfile captured = profile;
+                    bool isSelected = _selectedProfile != null && _selectedProfile.Id == captured.Id;
+
+                    StackPanel textStack = new StackPanel();
+                    string displayTitle = string.IsNullOrEmpty(captured.Name) ? captured.ProcessName : captured.Name;
+                    textStack.Children.Add(new TextBlock
+                    {
+                        Text = displayTitle,
+                        FontSize = 12.5,
+                        FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Medium,
+                        Foreground = isSelected ? Theme.TextPrimary : Theme.TextSecondary,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    textStack.Children.Add(new TextBlock
+                    {
+                        Text = captured.ProcessName + ".exe",
+                        FontSize = 11,
+                        Foreground = Theme.TextMuted,
+                        Margin = new Thickness(0, 2, 0, 0),
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+
+                    Border item = Theme.CreateSidebarSelectableCard(textStack, isSelected);
+
+                    ContextMenu ctxMenu = Theme.CreateDarkContextMenu();
+                    MenuItem miRename = Theme.CreateDarkMenuItem(Loc.T("CtxRename"), false);
+                    miRename.Click += delegate { ShowEditProfileDialog(captured); };
+                    ctxMenu.Items.Add(miRename);
+
+                    MenuItem miDup = Theme.CreateDarkMenuItem(Loc.T("CtxDuplicate"), false);
+                    miDup.Click += delegate { DuplicateProfile(captured); };
+                    ctxMenu.Items.Add(miDup);
+
+                    MenuItem miExport = Theme.CreateDarkMenuItem(Loc.T("CtxExport"), false);
+                    miExport.Click += delegate { ExportSingleProfileDialog(captured); };
+                    ctxMenu.Items.Add(miExport);
+
+                    ctxMenu.Items.Add(Theme.CreateDarkMenuSeparator());
+
+                    MenuItem miDelete = Theme.CreateDarkMenuItem(Loc.T("CtxDelete"), true);
+                    miDelete.Click += delegate
+                    {
+                        _settings.Profiles.Remove(captured);
+                        if (_selectedProfile != null && _selectedProfile.Id == captured.Id)
+                        {
+                            _selectedProfile = _settings.Profiles.Count > 0 ? _settings.Profiles[0] : null;
+                        }
+                        _settings.Save();
+                        _monitorService.EvaluateNow(true);
+                        RefreshSidebarForTab();
+                        RefreshProfileEditor();
+                        _trayService.RebuildProfilesMenu(_settings.Profiles);
+                    };
+                    ctxMenu.Items.Add(miDelete);
+                    item.ContextMenu = ctxMenu;
+
+                    item.MouseLeftButtonDown += delegate
+                    {
+                        bool changed = _selectedProfile == null || _selectedProfile.Id != captured.Id;
+                        _selectedProfile = captured;
+                        RefreshSidebarForTab();
+                        RefreshProfileEditor();
+                        if (changed)
+                        {
+                            Theme.AnimateFadeOnly(_profilesViewHost, 0.35, 130);
+                        }
+                    };
+
+                    _sidebarListPanel.Children.Add(item);
+                }
+            }
+            else if (_activeTabIndex == 1)
+            {
+                for (int i = 0; i < _vibranceManager.Displays.Count; i++)
+                {
+                    int idx = i;
+                    DisplayDevice dev = _vibranceManager.Displays[i];
+                    bool isSelected = idx == _selectedMonitorIndex;
+
+                    StackPanel sp = new StackPanel();
+                    string title = Loc.F("MonitorsDisplayPrefix", idx + 1) + (dev.IsPrimary ? Loc.T("ProfilesPrimaryTag") : "");
+                    sp.Children.Add(new TextBlock
+                    {
+                        Text = title,
+                        FontSize = 12.5,
+                        FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Medium,
+                        Foreground = isSelected ? Theme.TextPrimary : Theme.TextSecondary,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+
+                    string hzText = dev.RefreshRateHz > 0 ? string.Format(" • {0}Hz", dev.RefreshRateHz) : "";
+                    sp.Children.Add(new TextBlock
+                    {
+                        Text = string.Format("{0} • {1}{2}", dev.VendorLabel, dev.ResolutionText, hzText),
+                        FontSize = 11,
+                        Foreground = Theme.TextMuted,
+                        Margin = new Thickness(0, 2, 0, 0),
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+
+                    Border item = Theme.CreateSidebarSelectableCard(sp, isSelected);
+                    item.MouseLeftButtonDown += delegate
+                    {
+                        _selectedMonitorIndex = idx;
+                        _monitorRevertSnapshot = null;
+                        RefreshSidebarForTab();
+                        RefreshMonitorsView();
+                    };
+
+                    _sidebarListPanel.Children.Add(item);
+                }
+            }
         }
 
         // ==================== TAB 1: PROFILES ====================
-
-        private UIElement BuildProfilesView()
-        {
-            Grid grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(222) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            // Left Profiles Card
-            Border leftCard = new Border
-            {
-                Background = Theme.BgCard,
-                BorderBrush = Theme.BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(11)
-            };
-
-            Grid leftGrid = new Grid();
-            leftGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            leftGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            leftGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            Grid addRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
-            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
-            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            Button addExeBtn = Theme.CreateButton("+ .exe", true);
-            addExeBtn.Click += delegate { AddProfileFromExe(); };
-            Grid.SetColumn(addExeBtn, 0);
-            addRow.Children.Add(addExeBtn);
-
-            Button addRunningBtn = Theme.CreateButton("+ Окно", false);
-            addRunningBtn.Click += delegate { AddProfileFromRunning(); };
-            Grid.SetColumn(addRunningBtn, 2);
-            addRow.Children.Add(addRunningBtn);
-
-            Grid.SetRow(addRow, 0);
-            leftGrid.Children.Add(addRow);
-
-            ScrollViewer listScroll = new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-            };
-            _profileListPanel = new StackPanel();
-            listScroll.Content = _profileListPanel;
-
-            Grid.SetRow(listScroll, 1);
-            leftGrid.Children.Add(listScroll);
-
-            Button importSidebarBtn = Theme.CreateGhostButton("Импорт (.json)", Theme.TextSecondary);
-            importSidebarBtn.Margin = new Thickness(0, 10, 0, 0);
-            importSidebarBtn.Click += delegate { ImportProfilesFromFileDialog(); };
-            Grid.SetRow(importSidebarBtn, 2);
-            leftGrid.Children.Add(importSidebarBtn);
-
-            leftCard.Child = leftGrid;
-            Grid.SetColumn(leftCard, 0);
-            grid.Children.Add(leftCard);
-
-            // Right Editor Card
-            Border editorCard = new Border
-            {
-                Background = Theme.BgCard,
-                BorderBrush = Theme.BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(18, 16, 18, 16)
-            };
-            _profileEditorHost = new ContentControl();
-            editorCard.Child = _profileEditorHost;
-            Grid.SetColumn(editorCard, 2);
-            grid.Children.Add(editorCard);
-
-            return grid;
-        }
-
-        private void RefreshProfileList()
-        {
-            _profileListPanel.Children.Clear();
-
-            if (_settings.Profiles.Count == 0)
-            {
-                _profileListPanel.Children.Add(new TextBlock
-                {
-                    Text = "Нет профилей.\nДобавьте .exe или окно.",
-                    Foreground = Theme.TextMuted,
-                    FontSize = 12,
-                    Margin = new Thickness(4, 12, 4, 0)
-                });
-                return;
-            }
-
-            Dictionary<string, int> procCounts = new Dictionary<string, int>();
-            foreach (GameProfile p in _settings.Profiles)
-            {
-                string key = p.CleanProcessKey;
-                if (string.IsNullOrEmpty(key)) continue;
-                int cnt;
-                procCounts.TryGetValue(key, out cnt);
-                procCounts[key] = cnt + 1;
-            }
-
-            foreach (GameProfile profile in _settings.Profiles)
-            {
-                GameProfile captured = profile;
-                bool isSelected = _selectedProfile != null && _selectedProfile.Id == captured.Id;
-
-                Border item = new Border
-                {
-                    Background = isSelected ? Theme.BgHover : System.Windows.Media.Brushes.Transparent,
-                    BorderBrush = isSelected ? Theme.BrushFromHex("#55FF6B1A") : System.Windows.Media.Brushes.Transparent,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(9),
-                    Padding = new Thickness(9, 7.5, 9, 7.5),
-                    Margin = new Thickness(0, 0, 0, 4),
-                    Cursor = Cursors.Hand
-                };
-
-                Grid row = new Grid();
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                // Compact orange/slate active indicator dot (clickable)
-                Border dotBtn = new Border
-                {
-                    Width = 14,
-                    Height = 14,
-                    CornerRadius = new CornerRadius(7),
-                    Background = captured.Enabled ? Theme.AccentOrangeSoftBg : Theme.BgInput,
-                    BorderBrush = captured.Enabled ? Theme.AccentOrange : Theme.BorderSubtle,
-                    BorderThickness = new Thickness(1.5),
-                    Margin = new Thickness(0, 0, 8, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    ToolTip = "Включить / отключить пресет"
-                };
-                if (captured.Enabled)
-                {
-                    dotBtn.Child = new Ellipse
-                    {
-                        Width = 6,
-                        Height = 6,
-                        Fill = Theme.AccentOrange,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                }
-                dotBtn.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
-                {
-                    e.Handled = true;
-                    ActivateProfile(captured, !captured.Enabled);
-                };
-                Grid.SetColumn(dotBtn, 0);
-                row.Children.Add(dotBtn);
-
-                StackPanel textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                textStack.Children.Add(new TextBlock
-                {
-                    Text = string.IsNullOrEmpty(captured.Name) ? captured.ProcessName : captured.Name,
-                    FontSize = 12.5,
-                    FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = captured.Enabled ? Theme.TextPrimary : Theme.TextSecondary,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-
-                int siblingCount = 0;
-                procCounts.TryGetValue(captured.CleanProcessKey, out siblingCount);
-                string subText = siblingCount > 1
-                    ? string.Format("{0}.exe · {1} прес.", captured.ProcessName, siblingCount)
-                    : captured.ProcessName + ".exe";
-
-                textStack.Children.Add(new TextBlock
-                {
-                    Text = subText,
-                    FontSize = 10.5,
-                    Foreground = Theme.TextMuted,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-                Grid.SetColumn(textStack, 1);
-                row.Children.Add(textStack);
-
-                TextBlock valTag = new TextBlock
-                {
-                    Text = FormatPrimaryNativeBoost(captured.BoostPercent),
-                    FontSize = 11.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = captured.Enabled ? Theme.AccentOrangeLight : Theme.TextMuted,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(6, 0, 0, 0)
-                };
-                Grid.SetColumn(valTag, 2);
-                row.Children.Add(valTag);
-
-                item.Child = row;
-                item.MouseLeftButtonDown += delegate
-                {
-                    bool changed = _selectedProfile == null || _selectedProfile.Id != captured.Id;
-                    _selectedProfile = captured;
-                    RefreshProfileList();
-                    RefreshProfileEditor();
-                    if (changed)
-                    {
-                        Theme.AnimateFadeOnly(_profileEditorHost, 0.3, 135);
-                    }
-                };
-
-                _profileListPanel.Children.Add(item);
-            }
-        }
 
         private void RefreshProfileEditor()
         {
             if (_selectedProfile == null)
             {
-                _profileEditorHost.Content = new TextBlock
+                StackPanel empty = new StackPanel
                 {
-                    Text = "Выберите профиль слева или добавьте игру.",
-                    Foreground = Theme.TextMuted,
-                    FontSize = 13,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 };
+                empty.Children.Add(new TextBlock
+                {
+                    Text = Loc.T("ProfilesNoProfileTitle"),
+                    FontSize = 16,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Theme.TextPrimary,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 0, 0, 6)
+                });
+                empty.Children.Add(new TextBlock
+                {
+                    Text = Loc.T("ProfilesNoProfileSub"),
+                    FontSize = 12.5,
+                    Foreground = Theme.TextSecondary,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 0, 0, 14)
+                });
+                Button addExe = Theme.CreateButton(Loc.T("ProfilesAddExe"), false);
+                addExe.HorizontalAlignment = HorizontalAlignment.Center;
+                addExe.Click += delegate { AddProfileFromExe(); };
+                empty.Children.Add(addExe);
+
+                _profilesViewHost.Content = empty;
                 return;
             }
 
@@ -535,296 +976,1284 @@ namespace VibranceMaster.UI
             ScrollViewer scroll = new ScrollViewer
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Padding = new Thickness(22, 18, 22, 18)
+            };
+            scroll.Resources[typeof(ScrollBar)] = Theme.GetDarkScrollBarStyle();
+
+            StackPanel root = new StackPanel();
+
+            // 1. Page Header
+            Grid header = new Grid { Margin = new Thickness(0, 0, 0, 16) };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel headerLeft = new StackPanel();
+            StackPanel titleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 0) };
+            string gameTitle = string.IsNullOrEmpty(profile.Name) ? profile.ProcessName : profile.Name;
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = gameTitle,
+                FontSize = 20,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            Button editMetaBtn = Theme.CreateEditIconButton(Loc.T("ProfilesEditTooltip"));
+            editMetaBtn.Width = 24;
+            editMetaBtn.Height = 24;
+            editMetaBtn.Margin = new Thickness(8, 1, 0, 0);
+            editMetaBtn.VerticalAlignment = VerticalAlignment.Center;
+            editMetaBtn.Click += delegate { ShowEditProfileDialog(profile); };
+            titleRow.Children.Add(editMetaBtn);
+
+            headerLeft.Children.Add(titleRow);
+
+            StackPanel metaRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 3, 0, 0)
             };
 
-            StackPanel stack = new StackPanel();
-
-            // 1. Name + Process inline row
-            Grid metaGrid = new Grid { Margin = new Thickness(0, 0, 0, 16) };
-            metaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            metaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-            metaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(165) });
-
-            StackPanel nameCol = new StackPanel();
-            nameCol.Children.Add(new TextBlock { Text = "Название пресета", FontSize = 11, Foreground = Theme.TextMuted, Margin = new Thickness(0, 0, 0, 4) });
-            TextBox nameBox = Theme.CreateTextBox(profile.Name);
-            nameBox.TextChanged += delegate
+            StackPanel statusClickArea = new StackPanel
             {
-                profile.Name = nameBox.Text;
-                _settings.Save();
-                RefreshProfileList();
-                _trayService.RebuildProfilesMenu(_settings.Profiles);
+                Orientation = Orientation.Horizontal,
+                Cursor = Cursors.Hand
             };
-            nameCol.Children.Add(nameBox);
-            Grid.SetColumn(nameCol, 0);
-            metaGrid.Children.Add(nameCol);
+            bool isProfileActive = profile.Enabled && _settings.IsMonitoringEnabled;
+            System.Windows.Media.Brush statusBrush = isProfileActive
+                ? Theme.EmeraldText
+                : (profile.Enabled ? Theme.AmberText : Theme.TextMuted);
+            string rawStatusText = isProfileActive
+                ? Loc.T("ProfilesStatusAuto")
+                : (profile.Enabled ? Loc.T("ProfilesStatusPaused") : Loc.T("ProfilesStatusDisabled"));
+            rawStatusText = rawStatusText.Replace("● ", "").Replace("○ ", "");
 
-            StackPanel procCol = new StackPanel();
-            procCol.Children.Add(new TextBlock { Text = "Процесс (.exe)", FontSize = 11, Foreground = Theme.TextMuted, Margin = new Thickness(0, 0, 0, 4) });
-            TextBox procBox = Theme.CreateTextBox(profile.ProcessName);
-            procBox.TextChanged += delegate
+            statusClickArea.Children.Add(new Ellipse
             {
-                profile.ProcessName = procBox.Text.Trim();
-                _settings.Save();
-                RefreshProfileList();
-                _trayService.RebuildProfilesMenu(_settings.Profiles);
+                Width = 6,
+                Height = 6,
+                Fill = statusBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 1, 6, 0)
+            });
+            statusClickArea.Children.Add(new TextBlock
+            {
+                Text = rawStatusText,
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Foreground = statusBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            statusClickArea.MouseLeftButtonDown += delegate { ActivateProfile(profile, !profile.Enabled); };
+            metaRow.Children.Add(statusClickArea);
+
+            metaRow.Children.Add(new TextBlock
+            {
+                Text = "•",
+                FontSize = 12,
+                Foreground = Theme.BrushFromHex("#4A5568"),
+                Margin = new Thickness(8, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            metaRow.Children.Add(new TextBlock
+            {
+                Text = profile.ProcessName + ".exe",
+                FontSize = 12,
+                Foreground = Theme.BrushFromHex("#8B95A5"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            headerLeft.Children.Add(metaRow);
+
+            Grid.SetColumn(headerLeft, 0);
+            header.Children.Add(headerLeft);
+
+            // Header Right: Test 3s button only
+            StackPanel headerRight = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
             };
-            procCol.Children.Add(procBox);
-            Grid.SetColumn(procCol, 2);
-            metaGrid.Children.Add(procCol);
 
-            stack.Children.Add(metaGrid);
+            Button testBtn = Theme.CreateButton(Loc.T("ProfilesTest3s"), false);
+            testBtn.Click += delegate { StartPreviewTest(profile, testBtn, Loc.T("ProfilesTest3s")); };
+            headerRight.Children.Add(testBtn);
 
-            // 2. Four orange glass sliders with editable numeric inputs
-            Slider vibSlider = AddSliderRow(stack, "Насыщенность", 0, 100, profile.BoostPercent,
-                delegate(int v) { return FormatPrimaryNativeBoost(v); },
-                delegate(string text, out int parsed) { return TryParsePrimaryNativeBoost(text, out parsed); },
-                delegate(int v)
-                {
-                    profile.BoostPercent = v;
-                    OnProfileColorEdited(profile);
-                });
+            Grid.SetColumn(headerRight, 1);
+            header.Children.Add(headerRight);
+            root.Children.Add(header);
 
-            Slider contrastSlider = AddSliderRow(stack, "Контраст", -50, 50, profile.Contrast,
-                delegate(int v) { return FormatSigned(v); },
-                delegate(string text, out int parsed) { return TryParseSignedInt(text, -50, 50, out parsed); },
-                delegate(int v)
-                {
-                    profile.Contrast = v;
-                    OnProfileColorEdited(profile);
-                });
-
-            Slider brightnessSlider = AddSliderRow(stack, "Яркость", -50, 50, profile.Brightness,
-                delegate(int v) { return FormatSigned(v); },
-                delegate(string text, out int parsed) { return TryParseSignedInt(text, -50, 50, out parsed); },
-                delegate(int v)
-                {
-                    profile.Brightness = v;
-                    OnProfileColorEdited(profile);
-                });
-
-            Slider gammaSlider = AddSliderRow(stack, "Гамма", 50, 200, profile.GammaPercent,
-                delegate(int v) { return string.Format(CultureInfo.InvariantCulture, "{0:0.00}", v / 100.0); },
-                delegate(string text, out int parsed) { return TryParseGammaPercent(text, out parsed); },
-                delegate(int v)
-                {
-                    profile.GammaPercent = v;
-                    OnProfileColorEdited(profile);
-                });
-
-            stack.Children.Add(new Border { Height = 1, Background = Theme.BorderSubtle, Margin = new Thickness(0, 8, 0, 14) });
-
-            // 3. Pill Toggle Switches
-            WrapPanel checksRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
-
-            CheckBox onlyGameMonCb = Theme.CreateToggleSwitch("Только монитор игры", profile.ApplyOnlyOnGameMonitor);
-            onlyGameMonCb.IsEnabled = !profile.UsePerMonitorOverrides;
-            onlyGameMonCb.Margin = new Thickness(0, 0, 20, 6);
-            onlyGameMonCb.Click += delegate
+            // 2. Card 1: Target Displays
+            StackPanel targetCardContent = new StackPanel();
+            targetCardContent.Children.Add(new TextBlock
             {
-                profile.ApplyOnlyOnGameMonitor = onlyGameMonCb.IsChecked == true;
-                _settings.Save();
-                _monitorService.EvaluateNow(true);
+                Text = Loc.T("ProfilesTargetDisplays"),
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary,
+                Margin = new Thickness(0, 0, 0, 12)
+            });
+
+            UniformGrid displaysGrid = new UniformGrid
+            {
+                Columns = Math.Max(1, Math.Min(2, _vibranceManager.Displays.Count))
             };
-            checksRow.Children.Add(onlyGameMonCb);
 
-            CheckBox perMonCb = Theme.CreateToggleSwitch("По мониторам", profile.UsePerMonitorOverrides);
-            perMonCb.Margin = new Thickness(0, 0, 0, 6);
-            perMonCb.Click += delegate
+            for (int i = 0; i < _vibranceManager.Displays.Count; i++)
             {
-                profile.UsePerMonitorOverrides = perMonCb.IsChecked == true;
-                _settings.Save();
-                _monitorService.EvaluateNow(true);
-                RefreshProfileEditor();
-            };
-            checksRow.Children.Add(perMonCb);
-            stack.Children.Add(checksRow);
+                int dispIdx = i;
+                DisplayDevice dev = _vibranceManager.Displays[i];
+                bool isTargeted = IsDisplayTargeted(profile, dev);
 
-            // Optional per-monitor overrides
-            if (profile.UsePerMonitorOverrides)
-            {
-                Border ovBox = new Border
+                Border dCard = new Border
                 {
                     Background = Theme.BgInput,
-                    BorderBrush = Theme.BorderSubtle,
+                    BorderBrush = Theme.BorderControl,
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(11),
-                    Padding = new Thickness(12, 8, 12, 8),
-                    Margin = new Thickness(0, 0, 0, 14)
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 10, 12, 10),
+                    SnapsToDevicePixels = false,
+                    Margin = new Thickness(i % 2 == 0 ? 0 : 6, 0, i % 2 == 1 || i == _vibranceManager.Displays.Count - 1 ? 0 : 6, i >= 2 ? 8 : 0)
                 };
-                StackPanel ovPanel = new StackPanel();
-                foreach (DisplayDevice dev in _vibranceManager.Displays)
+
+                Grid dg = new Grid();
+                dg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                dg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                dg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                UIElement monGlyph = Theme.CreateNavIcon("display", isTargeted ? Theme.TextPrimary : Theme.TextMuted);
+                if (monGlyph is FrameworkElement)
                 {
-                    DisplayDevice cDev = dev;
-                    MonitorOverride ov = GetOrCreateOverride(profile, cDev.DeviceName, profile);
-
-                    Grid og = new Grid { Margin = new Thickness(0, 4, 0, 4) };
-                    og.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(132) });
-                    og.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    og.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-                    og.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
-
-                    CheckBox mCb = Theme.CreateToggleSwitch(cDev.DeviceName.Replace(@"\\.\", ""), ov.Enabled);
-                    mCb.FontSize = 12;
-                    mCb.Click += delegate
-                    {
-                        ov.Enabled = mCb.IsChecked == true;
-                        _settings.Save();
-                        _monitorService.EvaluateNow(true);
-                    };
-                    Grid.SetColumn(mCb, 0);
-                    og.Children.Add(mCb);
-
-                    TextBox mInput = Theme.CreateNumericBox(cDev.FormatNativeValue(ov.BoostPercent));
-                    mInput.Foreground = Theme.AccentOrangeLight;
-                    Slider mSlider = Theme.CreateSlider(0, 100, ov.BoostPercent);
-                    bool syncingOv = false;
-
-                    mSlider.ValueChanged += delegate
-                    {
-                        if (syncingOv) return;
-                        int val = (int)Math.Round(mSlider.Value);
-                        ov.BoostPercent = val;
-                        ov.Contrast = profile.Contrast;
-                        ov.Brightness = profile.Brightness;
-                        ov.GammaPercent = profile.GammaPercent;
-                        syncingOv = true;
-                        mInput.Text = cDev.FormatNativeValue(val);
-                        syncingOv = false;
-                        _settings.Save();
-                        _monitorService.EvaluateNow(true);
-                    };
-
-                    Action commitOvInput = delegate
-                    {
-                        if (syncingOv) return;
-                        int parsed;
-                        if (TryParseDeviceNativeBoost(cDev, mInput.Text, out parsed))
-                        {
-                            mSlider.Value = parsed;
-                        }
-                        syncingOv = true;
-                        mInput.Text = cDev.FormatNativeValue((int)Math.Round(mSlider.Value));
-                        syncingOv = false;
-                    };
-
-                    mInput.LostFocus += delegate { commitOvInput(); };
-                    mInput.KeyDown += delegate(object sender, KeyEventArgs e)
-                    {
-                        if (e.Key == Key.Enter)
-                        {
-                            commitOvInput();
-                            Keyboard.ClearFocus();
-                            e.Handled = true;
-                        }
-                    };
-
-                    Grid.SetColumn(mSlider, 1);
-                    Grid.SetColumn(mInput, 3);
-                    og.Children.Add(mSlider);
-                    og.Children.Add(mInput);
-                    ovPanel.Children.Add(og);
+                    ((FrameworkElement)monGlyph).VerticalAlignment = VerticalAlignment.Center;
+                    ((FrameworkElement)monGlyph).Margin = new Thickness(0, 0, 10, 0);
                 }
-                ovBox.Child = ovPanel;
-                stack.Children.Add(ovBox);
+                Grid.SetColumn(monGlyph, 0);
+                dg.Children.Add(monGlyph);
+
+                StackPanel dInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                dInfo.Children.Add(new TextBlock
+                {
+                    Text = Loc.F("MonitorsDisplayPrefix", dispIdx + 1) + (dev.IsPrimary ? Loc.T("ProfilesPrimaryTag") : ""),
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = isTargeted ? Theme.TextPrimary : Theme.TextSecondary,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+
+                string hzPart = dev.RefreshRateHz > 0 ? string.Format(" • {0}Hz", dev.RefreshRateHz) : "";
+                dInfo.Children.Add(new TextBlock
+                {
+                    Text = string.Format("{0} • {1}{2}", dev.VendorLabel, dev.ResolutionText, hzPart),
+                    FontSize = 11,
+                    Foreground = Theme.TextMuted,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                Grid.SetColumn(dInfo, 1);
+                dg.Children.Add(dInfo);
+
+                CheckBox targetSwitch = Theme.CreateToggleSwitch(string.Empty, isTargeted);
+                targetSwitch.VerticalAlignment = VerticalAlignment.Center;
+                targetSwitch.Margin = new Thickness(10, 0, 0, 0);
+                targetSwitch.Click += delegate
+                {
+                    bool on = targetSwitch.IsChecked == true;
+                    SetDisplayTargeted(profile, dev, on);
+                    _settings.Save();
+                    _monitorService.EvaluateNow(true);
+                    RefreshProfileEditor();
+                };
+                Grid.SetColumn(targetSwitch, 2);
+                dg.Children.Add(targetSwitch);
+
+                dCard.Child = dg;
+                displaysGrid.Children.Add(dCard);
             }
 
-            // 4. Clean Glass Action Row
-            Grid actionsRow = new Grid { Margin = new Thickness(0, 6, 0, 0) };
-            actionsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            actionsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            targetCardContent.Children.Add(displaysGrid);
+            Border targetCard = Theme.CreateCard(targetCardContent, new Thickness(16, 14, 16, 14));
+            targetCard.Margin = new Thickness(0, 0, 0, 14);
+            root.Children.Add(targetCard);
 
-            WrapPanel leftActions = new WrapPanel { Orientation = Orientation.Horizontal };
-
-            Button saveBtn = Theme.CreateButton("Сохранить", true);
-            saveBtn.Margin = new Thickness(0, 0, 6, 6);
-            saveBtn.Click += delegate
+            // 3. Dynamic Color Calibration Cards (per enabled target display)
+            List<int> enabledDisplayIndices = new List<int>();
+            for (int i = 0; i < _vibranceManager.Displays.Count; i++)
             {
-                bool ok = _settings.Save();
-                _monitorService.EvaluateNow(true);
+                if (IsDisplayTargeted(profile, _vibranceManager.Displays[i]))
+                {
+                    enabledDisplayIndices.Add(i);
+                }
+            }
+
+            if (enabledDisplayIndices.Count == 0)
+            {
+                Border noDispCard = Theme.CreateCard(new TextBlock
+                {
+                    Text = Loc.T("ProfilesNoTargetDisplay"),
+                    FontSize = 12.5,
+                    Foreground = Theme.TextMuted,
+                    TextWrapping = TextWrapping.Wrap
+                }, new Thickness(16, 14, 16, 14));
+                noDispCard.Margin = new Thickness(0, 0, 0, 14);
+                root.Children.Add(noDispCard);
+            }
+            else
+            {
+                bool showMonitorBadge = enabledDisplayIndices.Count >= 2;
+                foreach (int dispIdx in enabledDisplayIndices)
+                {
+                    DisplayDevice targetDev = _vibranceManager.Displays[dispIdx];
+                    MonitorOverride ov = profile.UsePerMonitorOverrides
+                        ? GetOrCreateOverride(profile, targetDev.DeviceName, profile)
+                        : null;
+
+                    int initBoost = ov != null ? ov.BoostPercent : profile.BoostPercent;
+                    int initContrast = ov != null ? ov.Contrast : profile.Contrast;
+                    int initBrightness = ov != null ? ov.Brightness : profile.Brightness;
+                    int initGamma = ov != null ? ov.GammaPercent : profile.GammaPercent;
+                    bool mirrorToBase = !profile.UsePerMonitorOverrides || targetDev.IsPrimary || dispIdx == enabledDisplayIndices[0];
+
+                    StackPanel calContent = new StackPanel();
+
+                    Grid calHeader = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+                    calHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    calHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    TextBlock calTitle = new TextBlock
+                    {
+                        Text = Loc.T("ProfilesColorCalibration"),
+                        FontSize = 14,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = Theme.TextPrimary,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Grid.SetColumn(calTitle, 0);
+                    calHeader.Children.Add(calTitle);
+
+                    if (showMonitorBadge)
+                    {
+                        StackPanel badgeInner = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                        UIElement dispIcon = Theme.CreateNavIcon("display", Theme.AccentOrange);
+                        if (dispIcon is FrameworkElement)
+                        {
+                            ((FrameworkElement)dispIcon).VerticalAlignment = VerticalAlignment.Center;
+                            ((FrameworkElement)dispIcon).Margin = new Thickness(0, 0, 7, 0);
+                        }
+                        badgeInner.Children.Add(dispIcon);
+
+                        string dispLabel = string.Format("{0}{1} • {2}",
+                            Loc.F("MonitorsDisplayPrefix", dispIdx + 1),
+                            targetDev.IsPrimary ? Loc.T("ProfilesPrimaryTag") : "",
+                            targetDev.ResolutionText);
+                        badgeInner.Children.Add(new TextBlock
+                        {
+                            Text = dispLabel,
+                            FontSize = 11.5,
+                            FontWeight = FontWeights.SemiBold,
+                            Foreground = Theme.TextPrimary,
+                            VerticalAlignment = VerticalAlignment.Center
+                        });
+
+                        Border dispBadge = new Border
+                        {
+                            Background = Theme.BgInput,
+                            BorderBrush = Theme.BrushFromHex("#40FF6B1A"),
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(6),
+                            Padding = new Thickness(9, 4, 9, 4),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Child = badgeInner
+                        };
+                        Grid.SetColumn(dispBadge, 1);
+                        calHeader.Children.Add(dispBadge);
+                    }
+
+                    calContent.Children.Add(calHeader);
+
+                    AddVibranceCalibrationSliderRow(calContent,
+                        Loc.T("ProfilesVibranceLabel"), Loc.T("ProfilesVibranceSub"),
+                        initBoost,
+                        targetDev,
+                        delegate(int v)
+                        {
+                            if (ov != null) ov.BoostPercent = v;
+                            if (mirrorToBase) profile.BoostPercent = v;
+                            OnProfileColorEdited(profile);
+                        });
+
+                    AddCalibrationSliderRow(calContent,
+                        Loc.T("ProfilesContrastLabel"), Loc.T("ProfilesContrastSub"),
+                        -50, 50, initContrast, false,
+                        delegate(int v) { return FormatSigned(v); },
+                        delegate(string text, out int parsed) { return TryParseSignedInt(text, -50, 50, out parsed); },
+                        delegate(int v)
+                        {
+                            if (ov != null) ov.Contrast = v;
+                            if (mirrorToBase) profile.Contrast = v;
+                            OnProfileColorEdited(profile);
+                        });
+
+                    AddCalibrationSliderRow(calContent,
+                        Loc.T("ProfilesBrightnessLabel"), Loc.T("ProfilesBrightnessSub"),
+                        -50, 50, initBrightness, false,
+                        delegate(int v) { return FormatSigned(v); },
+                        delegate(string text, out int parsed) { return TryParseSignedInt(text, -50, 50, out parsed); },
+                        delegate(int v)
+                        {
+                            if (ov != null) ov.Brightness = v;
+                            if (mirrorToBase) profile.Brightness = v;
+                            OnProfileColorEdited(profile);
+                        });
+
+                    AddCalibrationSliderRow(calContent,
+                        Loc.T("ProfilesGammaLabel"), Loc.T("ProfilesGammaSub"),
+                        50, 200, initGamma, false,
+                        delegate(int v) { return string.Format(CultureInfo.InvariantCulture, "{0:0.00}", v / 100.0); },
+                        delegate(string text, out int parsed) { return TryParseGammaPercent(text, out parsed); },
+                        delegate(int v)
+                        {
+                            if (ov != null) ov.GammaPercent = v;
+                            if (mirrorToBase) profile.GammaPercent = v;
+                            OnProfileColorEdited(profile);
+                        });
+
+                    Border calCard = Theme.CreateCard(calContent, new Thickness(16, 14, 16, 14));
+                    calCard.Margin = new Thickness(0, 0, 0, 12);
+                    root.Children.Add(calCard);
+                }
+            }
+
+            scroll.Content = root;
+            _profilesViewHost.Content = scroll;
+        }
+
+        private void ShowEditProfileDialog(GameProfile profile)
+        {
+            if (profile == null) return;
+
+            Window dlg = new Window
+            {
+                Title = Loc.T("DialogEditProfileTitle"),
+                Width = 380,
+                Height = 230,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                ResizeMode = ResizeMode.NoResize,
+                Background = Theme.BgWindow,
+                Foreground = Theme.TextPrimary
+            };
+            Theme.ApplySmoothTypography(dlg);
+            dlg.SourceInitialized += delegate { Theme.EnableDarkTitleBar(dlg); };
+
+            StackPanel sp = new StackPanel { Margin = new Thickness(18) };
+            sp.Children.Add(new TextBlock { Text = Loc.T("DialogProfileName"), FontSize = 11.5, Foreground = Theme.TextSecondary, Margin = new Thickness(0, 0, 0, 4) });
+            TextBox nameTb = Theme.CreateTextBox(profile.Name);
+            nameTb.Margin = new Thickness(0, 0, 0, 12);
+            sp.Children.Add(nameTb);
+
+            sp.Children.Add(new TextBlock { Text = Loc.T("DialogProcessName"), FontSize = 11.5, Foreground = Theme.TextSecondary, Margin = new Thickness(0, 0, 0, 4) });
+            TextBox procTb = Theme.CreateTextBox(profile.ProcessName);
+            procTb.Margin = new Thickness(0, 0, 0, 16);
+            sp.Children.Add(procTb);
+
+            StackPanel btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            Button cancelBtn = Theme.CreateButton(Loc.T("DialogCancel"), false);
+            cancelBtn.Margin = new Thickness(0, 0, 8, 0);
+            cancelBtn.Click += delegate { dlg.DialogResult = false; dlg.Close(); };
+            btns.Children.Add(cancelBtn);
+
+            Button okBtn = Theme.CreateButton(Loc.T("DialogSave"), false);
+            okBtn.Click += delegate
+            {
+                profile.Name = nameTb.Text.Trim();
+                profile.ProcessName = procTb.Text.Trim();
+                _settings.Save();
                 _trayService.RebuildProfilesMenu(_settings.Profiles);
-                FlashButtonFeedback(saveBtn, ok ? "Сохранено ✓" : "Ошибка", ok ? Theme.GreenBg : Theme.RedBg, ok ? Theme.GreenText : Theme.RedText, "Сохранить");
+                RefreshSidebarForTab();
+                RefreshProfileEditor();
+                dlg.DialogResult = true;
+                dlg.Close();
             };
-            leftActions.Children.Add(saveBtn);
+            btns.Children.Add(okBtn);
+            sp.Children.Add(btns);
 
-            Button testBtn = Theme.CreateButton("Тест 3с", false);
-            testBtn.Margin = new Thickness(0, 0, 6, 6);
-            testBtn.Click += delegate { StartPreviewTest(profile, testBtn); };
-            leftActions.Children.Add(testBtn);
+            dlg.Content = sp;
+            dlg.ShowDialog();
+        }
 
-            Button exportBtn = Theme.CreateGhostButton("Экспорт", Theme.TextPrimary);
-            exportBtn.ToolTip = "Сохранить этот профиль в .json файл";
-            exportBtn.Margin = new Thickness(0, 0, 6, 6);
-            exportBtn.Click += delegate { ExportSingleProfileDialog(profile); };
-            leftActions.Children.Add(exportBtn);
-
-            Button dupBtn = Theme.CreateGhostButton("+ Копия", Theme.AccentOrangeLight);
-            dupBtn.ToolTip = "Создать ещё один профиль для этой же игры";
-            dupBtn.Margin = new Thickness(0, 0, 6, 6);
-            dupBtn.Click += delegate { DuplicateProfile(profile); };
-            leftActions.Children.Add(dupBtn);
-
-            Button resetBtn = Theme.CreateGhostButton("Сброс", Theme.TextSecondary);
-            resetBtn.Margin = new Thickness(0, 0, 6, 6);
-            resetBtn.Click += delegate
+        private List<GameProfile> GetSiblingProfiles(GameProfile current)
+        {
+            List<GameProfile> result = new List<GameProfile>();
+            if (current == null) return result;
+            string key = current.CleanProcessKey;
+            foreach (GameProfile p in _settings.Profiles)
             {
-                vibSlider.Value = 0;
-                contrastSlider.Value = 0;
-                brightnessSlider.Value = 0;
-                gammaSlider.Value = 100;
+                if (string.Equals(p.CleanProcessKey, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Add(p);
+                }
+            }
+            if (result.Count == 0) result.Add(current);
+            return result;
+        }
+
+        private static bool IsDisplayTargeted(GameProfile profile, DisplayDevice dev)
+        {
+            if (profile.UsePerMonitorOverrides)
+            {
+                foreach (MonitorOverride ov in profile.MonitorOverrides)
+                {
+                    if (string.Equals(ov.DeviceName, dev.DeviceName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ov.Enabled;
+                    }
+                }
+                return true;
+            }
+            if (profile.ApplyOnlyOnGameMonitor)
+            {
+                return dev.IsPrimary;
+            }
+            return true;
+        }
+
+        private void SetDisplayTargeted(GameProfile profile, DisplayDevice dev, bool targeted)
+        {
+            if (!profile.UsePerMonitorOverrides)
+            {
+                foreach (DisplayDevice d in _vibranceManager.Displays)
+                {
+                    MonitorOverride existing = GetOrCreateOverride(profile, d.DeviceName, profile);
+                    existing.Enabled = profile.ApplyOnlyOnGameMonitor ? d.IsPrimary : true;
+                }
+                profile.UsePerMonitorOverrides = true;
+            }
+
+            MonitorOverride targetOv = GetOrCreateOverride(profile, dev.DeviceName, profile);
+            targetOv.Enabled = targeted;
+            targetOv.BoostPercent = profile.BoostPercent;
+            targetOv.Contrast = profile.Contrast;
+            targetOv.Brightness = profile.Brightness;
+            targetOv.GammaPercent = profile.GammaPercent;
+        }
+
+        // ==================== TAB 2: MONITORS ====================
+
+        public void RefreshDisplays()
+        {
+            _vibranceManager.RefreshDisplays();
+            if (_selectedMonitorIndex >= _vibranceManager.Displays.Count)
+            {
+                _selectedMonitorIndex = 0;
+            }
+            _monitorRevertSnapshot = null;
+            RefreshSidebarForTab();
+            RefreshMonitorsView();
+            RefreshProfileEditor();
+            _monitorService.EvaluateNow(true);
+        }
+
+        private void RefreshMonitorsView()
+        {
+            ScrollViewer scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Padding = new Thickness(22, 18, 22, 18)
             };
-            leftActions.Children.Add(resetBtn);
+            scroll.Resources[typeof(ScrollBar)] = Theme.GetDarkScrollBarStyle();
 
-            Grid.SetColumn(leftActions, 0);
-            actionsRow.Children.Add(leftActions);
+            StackPanel root = new StackPanel();
 
-            Button delBtn = Theme.CreateGhostButton("Удалить", Theme.RedText);
-            delBtn.VerticalAlignment = VerticalAlignment.Top;
-            delBtn.Click += delegate
+            // Header
+            Grid header = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel headerLeft = new StackPanel();
+            headerLeft.Children.Add(new TextBlock
             {
-                _settings.Profiles.Remove(profile);
-                _selectedProfile = _settings.Profiles.Count > 0 ? _settings.Profiles[0] : null;
+                Text = Loc.T("MonitorsTitle"),
+                FontSize = 20,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary
+            });
+            headerLeft.Children.Add(new TextBlock
+            {
+                Text = Loc.T("MonitorsSubtitle"),
+                FontSize = 12,
+                Foreground = Theme.TextSecondary,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            Grid.SetColumn(headerLeft, 0);
+            header.Children.Add(headerLeft);
+
+            int dispCount = _vibranceManager.Displays.Count;
+
+            Button resetAllBtn = Theme.CreateButton(Loc.T("MonitorsResetAll"), false);
+            resetAllBtn.VerticalAlignment = VerticalAlignment.Center;
+            resetAllBtn.Click += delegate
+            {
+                foreach (DisplayDevice dev in _vibranceManager.Displays)
+                {
+                    MonitorSetting ms = _monitorService.GetOrCreateMonitorSetting(dev);
+                    ms.DesktopBoostPercent = 0;
+                    ms.DesktopContrast = 0;
+                    ms.DesktopBrightness = 0;
+                    ms.DesktopGammaPercent = 100;
+                }
+                _monitorRevertSnapshot = null;
                 _settings.Save();
                 _monitorService.EvaluateNow(true);
-                RefreshProfileList();
-                RefreshProfileEditor();
-                _trayService.RebuildProfilesMenu(_settings.Profiles);
+                RefreshMonitorsView();
             };
-            Grid.SetColumn(delBtn, 1);
-            actionsRow.Children.Add(delBtn);
 
-            stack.Children.Add(actionsRow);
+            Grid.SetColumn(resetAllBtn, 1);
+            header.Children.Add(resetAllBtn);
+            root.Children.Add(header);
 
-            scroll.Content = stack;
-            _profileEditorHost.Content = scroll;
+            if (dispCount == 0)
+            {
+                root.Children.Add(Theme.CreateCard(new TextBlock
+                {
+                    Text = "-",
+                    Foreground = Theme.TextMuted,
+                    FontSize = 13
+                }, new Thickness(16)));
+                scroll.Content = root;
+                _monitorsViewHost.Content = scroll;
+                return;
+            }
+
+            if (_selectedMonitorIndex < 0 || _selectedMonitorIndex >= dispCount)
+            {
+                _selectedMonitorIndex = 0;
+            }
+
+            DisplayDevice activeDev = _vibranceManager.Displays[_selectedMonitorIndex];
+            MonitorSetting activeMs = _monitorService.GetOrCreateMonitorSetting(activeDev);
+
+            if (_monitorRevertSnapshot == null || !string.Equals(_monitorRevertSnapshot.DeviceName, activeMs.DeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                _monitorRevertSnapshot = new MonitorSetting
+                {
+                    DeviceName = activeMs.DeviceName,
+                    FriendlyName = activeMs.FriendlyName,
+                    Enabled = activeMs.Enabled,
+                    DesktopBoostPercent = activeMs.DesktopBoostPercent,
+                    DesktopContrast = activeMs.DesktopContrast,
+                    DesktopBrightness = activeMs.DesktopBrightness,
+                    DesktopGammaPercent = activeMs.DesktopGammaPercent
+                };
+            }
+
+            // 1. Separate Top Banner Card for Active Monitor
+            Grid bannerGrid = new Grid();
+            bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            UIElement bannerIcon = Theme.CreateNavIcon("display", Theme.TextSecondary);
+            if (bannerIcon is FrameworkElement)
+            {
+                ((FrameworkElement)bannerIcon).VerticalAlignment = VerticalAlignment.Center;
+                ((FrameworkElement)bannerIcon).Margin = new Thickness(0, 0, 12, 0);
+            }
+            Grid.SetColumn(bannerIcon, 0);
+            bannerGrid.Children.Add(bannerIcon);
+
+            StackPanel bannerText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            string friendly = string.IsNullOrEmpty(activeDev.FriendlyName)
+                ? activeDev.DeviceName.Replace(@"\\.\", "")
+                : activeDev.FriendlyName;
+            string activeTitleText = string.Format("{0}: {1} {2}",
+                Loc.F("MonitorsDisplayPrefix", _selectedMonitorIndex + 1),
+                friendly,
+                activeDev.IsPrimary ? Loc.T("MonitorsPrimaryBadge") : "");
+            bannerText.Children.Add(new TextBlock
+            {
+                Text = activeTitleText.Trim(),
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary
+            });
+
+            string hzStr = activeDev.RefreshRateHz > 0 ? string.Format(" @ {0}Hz", activeDev.RefreshRateHz) : "";
+            string statusDesc = activeMs.Enabled
+                ? (activeDev.IsPrimary ? Loc.T("MonitorsStatusPrimary") : Loc.T("MonitorsStatusActive"))
+                : Loc.T("ProfilesStatusDisabled").Replace("○ ", "");
+            bannerText.Children.Add(new TextBlock
+            {
+                Text = Loc.F("MonitorsMetaFormat", activeDev.VendorLabel, activeDev.ResolutionText + hzStr, statusDesc),
+                FontSize = 11.5,
+                Foreground = Theme.TextSecondary,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            Grid.SetColumn(bannerText, 1);
+            bannerGrid.Children.Add(bannerText);
+
+            CheckBox activeEnableCb = Theme.CreateToggleSwitch(Loc.T("MonitorsEnableCustom"), activeMs.Enabled);
+            activeEnableCb.FontSize = 12;
+            activeEnableCb.Foreground = Theme.TextSecondary;
+            activeEnableCb.VerticalAlignment = VerticalAlignment.Center;
+            activeEnableCb.Margin = new Thickness(12, 0, 0, 0);
+            activeEnableCb.Click += delegate
+            {
+                activeMs.Enabled = activeEnableCb.IsChecked == true;
+                _settings.Save();
+                _monitorService.EvaluateNow(true);
+                RefreshMonitorsView();
+            };
+            Grid.SetColumn(activeEnableCb, 2);
+            bannerGrid.Children.Add(activeEnableCb);
+
+            Border bannerCard = Theme.CreateCard(bannerGrid, new Thickness(16, 12, 16, 12));
+            bannerCard.Margin = new Thickness(0, 0, 0, 12);
+            root.Children.Add(bannerCard);
+
+            // 2. Separate Baseline Desktop Colors Card
+            StackPanel baseCardContent = new StackPanel();
+            baseCardContent.Children.Add(new TextBlock
+            {
+                Text = Loc.T("MonitorsBaselineTitle"),
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary
+            });
+            baseCardContent.Children.Add(new TextBlock
+            {
+                Text = Loc.T("MonitorsBaselineSub"),
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                Margin = new Thickness(0, 2, 0, 14)
+            });
+
+            Action applyDesktopIfIdle = delegate
+            {
+                _settings.Save();
+                if (_monitorService.CurrentActiveProfile == null && activeMs.Enabled)
+                {
+                    _vibranceManager.ApplyColorProfile(activeDev, activeMs.DesktopBoostPercent, activeMs.DesktopContrast, activeMs.DesktopBrightness, activeMs.DesktopGammaPercent, true);
+                }
+            };
+
+            AddVibranceCalibrationSliderRow(baseCardContent,
+                Loc.T("ProfilesVibranceLabel"),
+                Loc.T("MonitorsBaselineVibranceSub"),
+                activeMs.DesktopBoostPercent,
+                activeDev,
+                delegate(int v) { activeMs.DesktopBoostPercent = v; applyDesktopIfIdle(); });
+
+            AddCalibrationSliderRow(baseCardContent,
+                Loc.T("ProfilesContrastLabel"), Loc.T("ProfilesContrastSub"),
+                -50, 50, activeMs.DesktopContrast, false,
+                delegate(int v) { return FormatSigned(v); },
+                delegate(string text, out int parsed) { return TryParseSignedInt(text, -50, 50, out parsed); },
+                delegate(int v) { activeMs.DesktopContrast = v; applyDesktopIfIdle(); });
+
+            AddCalibrationSliderRow(baseCardContent,
+                Loc.T("ProfilesBrightnessLabel"), Loc.T("ProfilesBrightnessSub"),
+                -50, 50, activeMs.DesktopBrightness, false,
+                delegate(int v) { return FormatSigned(v); },
+                delegate(string text, out int parsed) { return TryParseSignedInt(text, -50, 50, out parsed); },
+                delegate(int v) { activeMs.DesktopBrightness = v; applyDesktopIfIdle(); });
+
+            AddCalibrationSliderRow(baseCardContent,
+                Loc.T("ProfilesGammaLabel"), Loc.T("ProfilesGammaSub"),
+                50, 200, activeMs.DesktopGammaPercent, false,
+                delegate(int v) { return string.Format(CultureInfo.InvariantCulture, "{0:0.00}", v / 100.0); },
+                delegate(string text, out int parsed) { return TryParseGammaPercent(text, out parsed); },
+                delegate(int v) { activeMs.DesktopGammaPercent = v; applyDesktopIfIdle(); });
+
+            Border baseCard = Theme.CreateCard(baseCardContent, new Thickness(16, 14, 16, 14));
+            baseCard.Margin = new Thickness(0, 0, 0, 14);
+            root.Children.Add(baseCard);
+
+            // 3. Bottom Action Bar OUTSIDE the cards
+            Grid monActions = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+            monActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            monActions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Button revertBtn = Theme.CreateButton(string.Empty, false);
+            StackPanel revertContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            UIElement undoIcon = Theme.CreateNavIcon("undo", Theme.TextSecondary);
+            if (undoIcon is FrameworkElement)
+            {
+                ((FrameworkElement)undoIcon).VerticalAlignment = VerticalAlignment.Center;
+                ((FrameworkElement)undoIcon).Margin = new Thickness(0, 0, 7, 0);
+            }
+            revertContent.Children.Add(undoIcon);
+            revertContent.Children.Add(new TextBlock
+            {
+                Text = Loc.T("MonitorsRevertChanges"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            revertBtn.Content = revertContent;
+            revertBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            revertBtn.Click += delegate
+            {
+                if (_monitorRevertSnapshot != null)
+                {
+                    activeMs.Enabled = _monitorRevertSnapshot.Enabled;
+                    activeMs.DesktopBoostPercent = _monitorRevertSnapshot.DesktopBoostPercent;
+                    activeMs.DesktopContrast = _monitorRevertSnapshot.DesktopContrast;
+                    activeMs.DesktopBrightness = _monitorRevertSnapshot.DesktopBrightness;
+                    activeMs.DesktopGammaPercent = _monitorRevertSnapshot.DesktopGammaPercent;
+                    _settings.Save();
+                    _monitorService.EvaluateNow(true);
+                    RefreshMonitorsView();
+                }
+            };
+            Grid.SetColumn(revertBtn, 0);
+            monActions.Children.Add(revertBtn);
+
+            Button identifyBtn = Theme.CreateButton(Loc.T("MonitorsIdentify"), false);
+            identifyBtn.Click += delegate { ShowIdentifyOverlays(); };
+            Grid.SetColumn(identifyBtn, 1);
+            monActions.Children.Add(identifyBtn);
+
+            root.Children.Add(monActions);
+
+            scroll.Content = root;
+            _monitorsViewHost.Content = scroll;
         }
+
+        private void ShowIdentifyOverlays()
+        {
+            CloseIdentifyOverlays();
+
+            System.Windows.Forms.Screen[] screens = System.Windows.Forms.Screen.AllScreens;
+            double scaleX = 1.0;
+            double scaleY = 1.0;
+            try
+            {
+                PresentationSource src = PresentationSource.FromVisual(this);
+                if (src != null && src.CompositionTarget != null)
+                {
+                    scaleX = src.CompositionTarget.TransformFromDevice.M11;
+                    scaleY = src.CompositionTarget.TransformFromDevice.M22;
+                }
+            }
+            catch
+            {
+            }
+
+            for (int i = 0; i < _vibranceManager.Displays.Count; i++)
+            {
+                DisplayDevice dev = _vibranceManager.Displays[i];
+                System.Drawing.Rectangle bounds = i < screens.Length ? screens[i].WorkingArea : System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+                foreach (System.Windows.Forms.Screen scr in screens)
+                {
+                    if (string.Equals(scr.DeviceName, dev.DeviceName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        bounds = scr.WorkingArea;
+                        break;
+                    }
+                }
+
+                IdentifyOverlayWindow win = new IdentifyOverlayWindow(i + 1, dev.IsPrimary, bounds, scaleX, scaleY);
+                _identifyWindows.Add(win);
+                win.Show();
+            }
+
+            _identifyTimer = new DispatcherTimer();
+            _identifyTimer.Interval = TimeSpan.FromSeconds(2);
+            _identifyTimer.Tick += delegate { CloseIdentifyOverlays(); };
+            _identifyTimer.Start();
+        }
+
+        private void CloseIdentifyOverlays()
+        {
+            if (_identifyTimer != null)
+            {
+                _identifyTimer.Stop();
+                _identifyTimer = null;
+            }
+            foreach (IdentifyOverlayWindow w in _identifyWindows)
+            {
+                try { w.Close(); } catch { }
+            }
+            _identifyWindows.Clear();
+        }
+
+        // ==================== TAB 3: SETTINGS ====================
+
+        private void RefreshSettingsView()
+        {
+            ScrollViewer scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Padding = new Thickness(22, 18, 22, 18)
+            };
+            scroll.Resources[typeof(ScrollBar)] = Theme.GetDarkScrollBarStyle();
+
+            StackPanel root = new StackPanel();
+
+            // Header
+            Grid header = new Grid { Margin = new Thickness(0, 0, 0, 16) };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel headerLeft = new StackPanel();
+            headerLeft.Children.Add(new TextBlock
+            {
+                Text = Loc.T("SettingsTitle"),
+                FontSize = 20,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary
+            });
+            headerLeft.Children.Add(new TextBlock
+            {
+                Text = Loc.T("SettingsSubtitle"),
+                FontSize = 12,
+                Foreground = Theme.TextSecondary,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            Grid.SetColumn(headerLeft, 0);
+            header.Children.Add(headerLeft);
+
+            StackPanel headerRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _settingsServiceBadge = Theme.CreateStatusBadge(
+                _settings.IsMonitoringEnabled ? Loc.T("SettingsServiceRunning") : Loc.T("SettingsServicePaused"),
+                _settings.IsMonitoringEnabled);
+            _settingsServiceBadge.Margin = new Thickness(0, 0, 10, 0);
+            _settingsServiceText = _settingsServiceBadge.Child as TextBlock;
+            headerRight.Children.Add(_settingsServiceBadge);
+
+            Button resetSettingsBtn = Theme.CreateButton(Loc.T("SettingsResetSettings"), false);
+            resetSettingsBtn.Click += delegate
+            {
+                _settings.StartMinimized = false;
+                _settings.MinimizeToTray = true;
+                _settings.RestoreDesktopOnExit = true;
+                _settings.KeepVibranceOnAltTab = false;
+                _settings.IsMonitoringEnabled = true;
+                if (AutoStartService.SetEnabled(false))
+                {
+                    _settings.AutoStartWithWindows = false;
+                }
+                _settings.Save();
+                _monitorService.EvaluateNow(true);
+                RefreshSettingsView();
+            };
+            headerRight.Children.Add(resetSettingsBtn);
+
+            Grid.SetColumn(headerRight, 1);
+            header.Children.Add(headerRight);
+            root.Children.Add(header);
+
+            _settings.AutoStartWithWindows = AutoStartService.IsEnabled();
+
+            // 2x2 Grid of Cards
+            Grid grid2x2 = new Grid();
+            grid2x2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid2x2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+            grid2x2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid2x2.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid2x2.RowDefinitions.Add(new RowDefinition { Height = new GridLength(14) });
+            grid2x2.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            // Card 1: System & Startup (+ Language Switcher)
+            StackPanel startupPanel = new StackPanel();
+            startupPanel.Children.Add(CreateCardTitle(Loc.T("SettingsSystemTitle")));
+
+            // Language row
+            Grid langRow = new Grid { Margin = new Thickness(0, 4, 0, 8) };
+            langRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            langRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel langText = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            langText.Children.Add(new TextBlock
+            {
+                Text = Loc.T("SettingsLanguage"),
+                FontSize = 13,
+                FontWeight = FontWeights.Medium,
+                Foreground = Theme.TextPrimary
+            });
+            langText.Children.Add(new TextBlock
+            {
+                Text = Loc.T("SettingsLanguageSub"),
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            Grid.SetColumn(langText, 0);
+            langRow.Children.Add(langText);
+
+            ComboBox langCombo = Theme.CreateComboBox();
+            langCombo.Width = 115;
+            langCombo.Items.Add(new ComboBoxItem { Content = "Русский", Tag = "ru" });
+            langCombo.Items.Add(new ComboBoxItem { Content = "English", Tag = "en" });
+            langCombo.SelectedIndex = (Loc.CurrentLanguage == "en") ? 1 : 0;
+            langCombo.SelectionChanged += delegate
+            {
+                ComboBoxItem sel = langCombo.SelectedItem as ComboBoxItem;
+                if (sel != null)
+                {
+                    string chosenLang = sel.Tag as string;
+                    if (!string.IsNullOrEmpty(chosenLang) && !string.Equals(chosenLang, Loc.CurrentLanguage, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _settings.Language = chosenLang;
+                        _settings.Save();
+                        Loc.SetLanguage(chosenLang);
+                        _trayService.RefreshLanguage();
+                        ApplyLanguageLive();
+                    }
+                }
+            };
+            Grid.SetColumn(langCombo, 1);
+            langRow.Children.Add(langCombo);
+            startupPanel.Children.Add(langRow);
+            startupPanel.Children.Add(new Border { Height = 1, Background = Theme.BorderSubtle });
+
+            AddSettingRow(startupPanel, Loc.T("SettingsStartWindows"), Loc.T("SettingsStartWindowsSub"), _settings.AutoStartWithWindows, true, delegate(bool val)
+            {
+                if (AutoStartService.SetEnabled(val))
+                {
+                    _settings.AutoStartWithWindows = val;
+                    _settings.Save();
+                }
+            });
+            AddSettingRow(startupPanel, Loc.T("SettingsStartMinimized"), Loc.T("SettingsStartMinimizedSub"), _settings.StartMinimized, true, delegate(bool val)
+            {
+                _settings.StartMinimized = val;
+                _settings.Save();
+            });
+            AddSettingRow(startupPanel, Loc.T("SettingsCloseToTray"), Loc.T("SettingsCloseToTraySub"), _settings.MinimizeToTray, false, delegate(bool val)
+            {
+                _settings.MinimizeToTray = val;
+                _settings.Save();
+            });
+            Border card1 = Theme.CreateCard(startupPanel, new Thickness(16, 14, 16, 14));
+            Grid.SetRow(card1, 0);
+            Grid.SetColumn(card1, 0);
+            grid2x2.Children.Add(card1);
+
+            // Card 2: Auto-Switching Behavior
+            StackPanel autoPanel = new StackPanel();
+            autoPanel.Children.Add(CreateCardTitle(Loc.T("SettingsAutoSwitchTitle")));
+
+            bool gameMonOnlyInitial = _selectedProfile != null ? _selectedProfile.ApplyOnlyOnGameMonitor : true;
+            AddSettingRow(autoPanel, Loc.T("SettingsGameMonitorOnly"), Loc.T("SettingsGameMonitorOnlySub"), gameMonOnlyInitial, true, delegate(bool val)
+            {
+                if (_selectedProfile != null)
+                {
+                    _selectedProfile.ApplyOnlyOnGameMonitor = val;
+                }
+                foreach (GameProfile p in _settings.Profiles)
+                {
+                    p.ApplyOnlyOnGameMonitor = val;
+                }
+                _settings.Save();
+                _monitorService.EvaluateNow(true);
+            });
+
+            bool restoreOnExitOrAltTab = _settings.RestoreDesktopOnExit && !_settings.KeepVibranceOnAltTab;
+            AddSettingRow(autoPanel, Loc.T("SettingsRestoreOnExit"), Loc.T("SettingsRestoreOnExitSub"), restoreOnExitOrAltTab, false, delegate(bool val)
+            {
+                _settings.RestoreDesktopOnExit = val;
+                _settings.KeepVibranceOnAltTab = !val;
+                _settings.Save();
+                _monitorService.EvaluateNow(true);
+            });
+
+            Border card2 = Theme.CreateCard(autoPanel, new Thickness(16, 14, 16, 14));
+            Grid.SetRow(card2, 0);
+            Grid.SetColumn(card2, 2);
+            grid2x2.Children.Add(card2);
+
+            // Card 3: Data & Backup Management (full-width bottom row)
+            StackPanel dataPanel = new StackPanel();
+            dataPanel.Children.Add(CreateCardTitle(Loc.T("SettingsDataTitle")));
+
+            Grid backupBtnGrid = new Grid { Margin = new Thickness(0, 4, 0, 10) };
+            backupBtnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            backupBtnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            backupBtnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            Button exportAllBtn = Theme.CreateButton(Loc.T("SettingsExportAll"), false);
+            exportAllBtn.FontSize = 11.5;
+            exportAllBtn.Padding = new Thickness(8, 7, 8, 7);
+            exportAllBtn.Click += delegate { ExportAllProfilesDialog(); };
+            Grid.SetColumn(exportAllBtn, 0);
+            backupBtnGrid.Children.Add(exportAllBtn);
+
+            Button importAllBtn = Theme.CreateButton(Loc.T("SettingsImportBackup"), false);
+            importAllBtn.FontSize = 11.5;
+            importAllBtn.Padding = new Thickness(8, 7, 8, 7);
+            importAllBtn.Click += delegate { ImportProfilesFromFileDialog(); };
+            Grid.SetColumn(importAllBtn, 2);
+            backupBtnGrid.Children.Add(importAllBtn);
+            dataPanel.Children.Add(backupBtnGrid);
+
+            // 2-line Open AppData Folder button
+            Button openFolderBtn = Theme.CreateButton(string.Empty, false);
+            openFolderBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            openFolderBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            openFolderBtn.Padding = new Thickness(12, 8, 12, 8);
+            openFolderBtn.Margin = new Thickness(0, 0, 0, 10);
+
+            StackPanel folderBtnContent = new StackPanel { Orientation = Orientation.Horizontal };
+            folderBtnContent.Children.Add(new TextBlock
+            {
+                Text = "📁",
+                FontSize = 14,
+                Foreground = Theme.TextSecondary,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            });
+            StackPanel folderText = new StackPanel();
+            folderText.Children.Add(new TextBlock
+            {
+                Text = Loc.T("SettingsOpenAppData"),
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Foreground = Theme.TextPrimary
+            });
+            folderText.Children.Add(new TextBlock
+            {
+                Text = "%AppData%\\VibranceMaster",
+                FontSize = 10.5,
+                Foreground = Theme.TextMuted
+            });
+            folderBtnContent.Children.Add(folderText);
+            openFolderBtn.Content = folderBtnContent;
+            openFolderBtn.Click += delegate
+            {
+                try
+                {
+                    if (!Directory.Exists(AppSettings.SettingsDirectory)) Directory.CreateDirectory(AppSettings.SettingsDirectory);
+                    Process.Start("explorer.exe", AppSettings.SettingsDirectory);
+                }
+                catch
+                {
+                }
+            };
+            dataPanel.Children.Add(openFolderBtn);
+
+            dataPanel.Children.Add(new TextBlock
+            {
+                Text = Loc.T("SettingsAutoSaveFooter"),
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            Border card3 = Theme.CreateCard(dataPanel, new Thickness(16, 14, 16, 14));
+            Grid.SetRow(card3, 2);
+            Grid.SetColumn(card3, 0);
+            Grid.SetColumnSpan(card3, 3);
+            grid2x2.Children.Add(card3);
+
+            root.Children.Add(grid2x2);
+
+            scroll.Content = root;
+            _settingsViewHost.Content = scroll;
+        }
+
+        private static TextBlock CreateCardTitle(string text)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary,
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+        }
+
+        private static void AddSettingRow(Panel parent, string title, string subtitle, bool initial, bool withDivider, Action<bool> onChanged)
+        {
+            Grid row = new Grid { Margin = new Thickness(0, 8, 0, 8) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            textStack.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 13,
+                FontWeight = FontWeights.Medium,
+                Foreground = Theme.TextPrimary
+            });
+            textStack.Children.Add(new TextBlock
+            {
+                Text = subtitle,
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            Grid.SetColumn(textStack, 0);
+            row.Children.Add(textStack);
+
+            CheckBox sw = Theme.CreateToggleSwitch(string.Empty, initial);
+            sw.VerticalAlignment = VerticalAlignment.Center;
+            sw.Click += delegate { onChanged(sw.IsChecked == true); };
+            Grid.SetColumn(sw, 1);
+            row.Children.Add(sw);
+
+            parent.Children.Add(row);
+
+            if (withDivider)
+            {
+                parent.Children.Add(new Border { Height = 1, Background = Theme.BorderSubtle });
+            }
+        }
+
+        // ==================== SHARED SLIDER BUILDERS ====================
 
         private delegate string ValueFormatter(int value);
         private delegate bool ValueParser(string text, out int parsedValue);
         private delegate void ValueChangedCallback(int value);
 
-        private static Slider AddSliderRow(Panel parent, string label, int min, int max, int initial, ValueFormatter formatter, ValueParser parser, ValueChangedCallback onChanged)
+        private void AddVibranceCalibrationSliderRow(
+            Panel parent,
+            string title,
+            string subtitle,
+            int initial,
+            DisplayDevice dev,
+            ValueChangedCallback onChanged)
         {
             Grid row = new Grid { Margin = new Thickness(0, 0, 0, 12) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(112) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
 
-            TextBlock lbl = new TextBlock
+            StackPanel labelCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            labelCol.Children.Add(new TextBlock
             {
-                Text = label,
+                Text = title,
                 FontSize = 13,
-                Foreground = Theme.TextSecondary,
-                VerticalAlignment = VerticalAlignment.Center
+                FontWeight = FontWeights.Medium,
+                Foreground = Theme.TextPrimary,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            labelCol.Children.Add(new TextBlock
+            {
+                Text = subtitle,
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 1, 0, 0)
+            });
+            Grid.SetColumn(labelCol, 0);
+            row.Children.Add(labelCol);
+
+            TextBox valInput;
+            Border boxHost = Theme.CreateVibranceNumericBox(out valInput);
+            Func<int, string> formatNum = delegate(int v)
+            {
+                string formatted = dev != null ? dev.FormatNativeValue(v) : FormatPrimaryNativeBoost(v);
+                return formatted.Replace("%", "");
             };
-            Grid.SetColumn(lbl, 0);
-            row.Children.Add(lbl);
+            valInput.Text = formatNum(initial);
+
+            Slider slider = Theme.CreateSlider(0, 100, initial, true, false);
+            bool syncing = false;
+
+            slider.ValueChanged += delegate
+            {
+                if (syncing) return;
+                int val = (int)Math.Round(slider.Value);
+                syncing = true;
+                valInput.Text = formatNum(val);
+                syncing = false;
+                onChanged(val);
+            };
+
+            Action commitInput = delegate
+            {
+                if (syncing) return;
+                int parsed;
+                bool ok = dev != null
+                    ? TryParseDeviceNativeBoost(dev, valInput.Text, out parsed)
+                    : TryParsePrimaryNativeBoost(valInput.Text, out parsed);
+                if (ok)
+                {
+                    if (parsed < 0) parsed = 0;
+                    if (parsed > 100) parsed = 100;
+                    slider.Value = parsed;
+                }
+                syncing = true;
+                valInput.Text = formatNum((int)Math.Round(slider.Value));
+                syncing = false;
+            };
+
+            valInput.LostFocus += delegate { commitInput(); };
+            valInput.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter)
+                {
+                    commitInput();
+                    Keyboard.ClearFocus();
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Escape)
+                {
+                    syncing = true;
+                    valInput.Text = formatNum((int)Math.Round(slider.Value));
+                    syncing = false;
+                    Keyboard.ClearFocus();
+                    e.Handled = true;
+                }
+            };
+
+            Grid.SetColumn(slider, 1);
+            Grid.SetColumn(boxHost, 3);
+            row.Children.Add(slider);
+            row.Children.Add(boxHost);
+
+            parent.Children.Add(row);
+        }
+
+        private static Slider AddCalibrationSliderRow(
+            Panel parent,
+            string title,
+            string subtitle,
+            int min,
+            int max,
+            int initial,
+            bool useOrangeFill,
+            ValueFormatter formatter,
+            ValueParser parser,
+            ValueChangedCallback onChanged)
+        {
+            Grid row = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+
+            StackPanel labelCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            labelCol.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 13,
+                FontWeight = FontWeights.Medium,
+                Foreground = Theme.TextPrimary
+            });
+            labelCol.Children.Add(new TextBlock
+            {
+                Text = subtitle,
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 1, 0, 0)
+            });
+            Grid.SetColumn(labelCol, 0);
+            row.Children.Add(labelCol);
 
             TextBox valInput = Theme.CreateNumericBox(formatter(initial));
-            valInput.ToolTip = "Введите значение и нажмите Enter";
-            Slider slider = Theme.CreateSlider(min, max, initial);
+            valInput.Width = 64;
+            Slider slider = Theme.CreateSlider(min, max, initial, useOrangeFill, false);
             bool syncing = false;
 
             slider.ValueChanged += delegate
@@ -880,14 +2309,35 @@ namespace VibranceMaster.UI
             return slider;
         }
 
-        private void OnProfileColorEdited(GameProfile profile)
+        // ==================== ACTIONS & STATE ====================
+
+        public void ToggleMonitoring()
         {
+            _settings.IsMonitoringEnabled = !_settings.IsMonitoringEnabled;
             _settings.Save();
-            RefreshProfileList();
-            if (_monitorService.CurrentActiveProfile != null && _monitorService.CurrentActiveProfile.Id == profile.Id)
-            {
-                _monitorService.EvaluateNow(true);
-            }
+            _monitorService.EvaluateNow(true);
+            UpdateTitleStatusBadge(null, !_settings.IsMonitoringEnabled);
+            if (_activeTabIndex == 0) RefreshProfileEditor();
+            if (_activeTabIndex == 2) RefreshSettingsView();
+        }
+
+        public void ShowAndActivate()
+        {
+            Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            Topmost = true;
+            Topmost = false;
+            Focus();
+            Theme.AnimateFadeOnly(this, 0.0, 220);
+        }
+
+        public void ExitApplication()
+        {
+            StopPreviewTest();
+            CloseIdentifyOverlays();
+            _allowClose = true;
+            Close();
         }
 
         public void ActivateProfile(GameProfile profile, bool enable)
@@ -896,8 +2346,19 @@ namespace VibranceMaster.UI
             _settings.SetProfileEnabled(profile, enable);
             _settings.Save();
             _monitorService.EvaluateNow(true);
-            RefreshProfileList();
+            RefreshSidebarForTab();
+            if (_activeTabIndex == 0) RefreshProfileEditor();
             _trayService.RebuildProfilesMenu(_settings.Profiles);
+        }
+
+        private void OnProfileColorEdited(GameProfile profile)
+        {
+            _settings.Save();
+            RefreshSidebarForTab();
+            if (_monitorService.CurrentActiveProfile != null && _monitorService.CurrentActiveProfile.Id == profile.Id)
+            {
+                _monitorService.EvaluateNow(true);
+            }
         }
 
         private void DuplicateProfile(GameProfile source)
@@ -917,7 +2378,7 @@ namespace VibranceMaster.UI
 
             _selectedProfile = copy;
             _settings.Save();
-            RefreshProfileList();
+            RefreshSidebarForTab();
             RefreshProfileEditor();
             _trayService.RebuildProfilesMenu(_settings.Profiles);
         }
@@ -943,12 +2404,13 @@ namespace VibranceMaster.UI
             return created;
         }
 
-        private void StartPreviewTest(GameProfile profile, Button testBtn)
+        private void StartPreviewTest(GameProfile profile, Button testBtn, string restoreText)
         {
             StopPreviewTest();
 
             _activeTestButton = testBtn;
-            _activeTestButton.Content = "Тест...";
+            _activeTestRestoreText = restoreText;
+            _activeTestButton.Content = Loc.T("ProfilesTesting");
             _activeTestButton.IsEnabled = false;
 
             _monitorService.SetPreviewMode(true);
@@ -965,6 +2427,24 @@ namespace VibranceMaster.UI
             _previewTimer.Start();
         }
 
+        private void StartMonitorPreviewTest(DisplayDevice dev, MonitorSetting ms, Button testBtn)
+        {
+            StopPreviewTest();
+
+            _activeTestButton = testBtn;
+            _activeTestRestoreText = Loc.T("ProfilesTest3s");
+            _activeTestButton.Content = Loc.T("ProfilesTesting");
+            _activeTestButton.IsEnabled = false;
+
+            _monitorService.SetPreviewMode(true);
+            _vibranceManager.ApplyColorProfile(dev, ms.DesktopBoostPercent, ms.DesktopContrast, ms.DesktopBrightness, ms.DesktopGammaPercent, true);
+
+            _previewTimer = new DispatcherTimer();
+            _previewTimer.Interval = TimeSpan.FromSeconds(3);
+            _previewTimer.Tick += delegate { StopPreviewTest(); };
+            _previewTimer.Start();
+        }
+
         private void StopPreviewTest()
         {
             if (_previewTimer != null)
@@ -974,7 +2454,7 @@ namespace VibranceMaster.UI
             }
             if (_activeTestButton != null)
             {
-                _activeTestButton.Content = "Тест 3с";
+                _activeTestButton.Content = string.IsNullOrEmpty(_activeTestRestoreText) ? Loc.T("ProfilesTest3s") : _activeTestRestoreText;
                 _activeTestButton.IsEnabled = true;
                 _activeTestButton = null;
             }
@@ -984,8 +2464,8 @@ namespace VibranceMaster.UI
         private void AddProfileFromExe()
         {
             OpenFileDialog dlg = new OpenFileDialog();
-            dlg.Title = "Выберите .exe игры";
-            dlg.Filter = "Программы (*.exe)|*.exe|Все файлы (*.*)|*.*";
+            dlg.Title = Loc.T("ProfilesAddExe");
+            dlg.Filter = "Executables (*.exe)|*.exe|All Files (*.*)|*.*";
             if (dlg.ShowDialog(this) == true)
             {
                 string fullPath = dlg.FileName;
@@ -1002,7 +2482,7 @@ namespace VibranceMaster.UI
                 _settings.SetProfileEnabled(p, true);
                 _selectedProfile = p;
                 _settings.Save();
-                RefreshProfileList();
+                RefreshSidebarForTab();
                 RefreshProfileEditor();
                 _trayService.RebuildProfilesMenu(_settings.Profiles);
                 _monitorService.EvaluateNow(true);
@@ -1013,420 +2493,98 @@ namespace VibranceMaster.UI
         {
             ProcessPickerWindow picker = new ProcessPickerWindow();
             picker.Owner = this;
-            if (picker.ShowDialog() == true && picker.SelectedApp != null)
+            if (picker.ShowDialog() == true)
             {
-                RunningAppInfo app = picker.SelectedApp;
-
-                GameProfile p = new GameProfile();
-                p.Name = string.IsNullOrEmpty(app.WindowTitle) ? app.ProcessName : app.WindowTitle;
-                p.ProcessName = app.ProcessName;
-                p.ExecutablePath = app.ExecutablePath ?? string.Empty;
-                p.BoostPercent = 100;
-                p.ApplyOnlyOnGameMonitor = true;
-
-                _settings.Profiles.Add(p);
-                _settings.SetProfileEnabled(p, true);
-                _selectedProfile = p;
-                _settings.Save();
-                RefreshProfileList();
-                RefreshProfileEditor();
-                _trayService.RebuildProfilesMenu(_settings.Profiles);
-                _monitorService.EvaluateNow(true);
-            }
-        }
-
-        // ==================== TAB 2: MONITORS ====================
-
-        private UIElement BuildMonitorsView()
-        {
-            Grid grid = new Grid();
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-            Grid top = new Grid { Margin = new Thickness(2, 0, 2, 12) };
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            _gpuBackendLabel = new TextBlock
-            {
-                Text = "Мониторы · " + _vibranceManager.GetBackendStatusText(),
-                Foreground = Theme.TextPrimary,
-                FontSize = 14,
-                FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(_gpuBackendLabel, 0);
-            top.Children.Add(_gpuBackendLabel);
-
-            Button refreshBtn = Theme.CreateButton("Обновить", false);
-            refreshBtn.Click += delegate { RefreshDisplays(); };
-            Grid.SetColumn(refreshBtn, 1);
-            top.Children.Add(refreshBtn);
-
-            Grid.SetRow(top, 0);
-            grid.Children.Add(top);
-
-            ScrollViewer scroll = new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-            };
-            _monitorsListPanel = new StackPanel();
-            scroll.Content = _monitorsListPanel;
-
-            Grid.SetRow(scroll, 1);
-            grid.Children.Add(scroll);
-
-            return grid;
-        }
-
-        private void RefreshMonitorsList()
-        {
-            _monitorsListPanel.Children.Clear();
-            if (_gpuBackendLabel != null)
-            {
-                _gpuBackendLabel.Text = "Мониторы · " + _vibranceManager.GetBackendStatusText();
-            }
-            if (_sidebarGpuText != null)
-            {
-                _sidebarGpuText.Text = _vibranceManager.GetBackendStatusText();
-            }
-
-            foreach (DisplayDevice dev in _vibranceManager.Displays)
-            {
-                DisplayDevice cDev = dev;
-                MonitorSetting ms = _monitorService.GetOrCreateMonitorSetting(cDev);
-
-                StackPanel block = new StackPanel();
-
-                Grid header = new Grid { Margin = new Thickness(0, 0, 0, 12) };
-                header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                StackPanel info = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                info.Children.Add(new TextBlock
+                GameProfile p = null;
+                if (!string.IsNullOrEmpty(picker.SelectedExePath))
                 {
-                    Text = cDev.DeviceName.Replace(@"\\.\", "") + (cDev.IsPrimary ? "  (Основной)" : ""),
-                    FontSize = 13.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = Theme.TextPrimary,
-                    Margin = new Thickness(0, 0, 8, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-
-                System.Windows.Media.Brush vFg = cDev.Vendor == GpuVendor.Nvidia
-                    ? Theme.NvidiaGreen
-                    : (cDev.Vendor == GpuVendor.Amd ? Theme.AmdRed : Theme.TextSecondary);
-                info.Children.Add(Theme.CreateBadge(cDev.VendorLabel, Theme.BgCardAlt, vFg));
-
-                if (!string.IsNullOrEmpty(cDev.ResolutionText))
+                    string procName = System.IO.Path.GetFileNameWithoutExtension(picker.SelectedExePath);
+                    p = new GameProfile();
+                    p.Name = procName;
+                    p.ProcessName = procName;
+                    p.ExecutablePath = picker.SelectedExePath;
+                    p.BoostPercent = 100;
+                    p.ApplyOnlyOnGameMonitor = true;
+                }
+                else if (picker.SelectedApp != null)
                 {
-                    info.Children.Add(new TextBlock
-                    {
-                        Text = cDev.ResolutionText,
-                        FontSize = 11.5,
-                        Foreground = Theme.TextMuted,
-                        Margin = new Thickness(8, 0, 0, 0),
-                        VerticalAlignment = VerticalAlignment.Center
-                    });
+                    RunningAppInfo app = picker.SelectedApp;
+                    p = new GameProfile();
+                    p.Name = string.IsNullOrEmpty(app.WindowTitle) ? app.ProcessName : app.WindowTitle;
+                    p.ProcessName = app.ProcessName;
+                    p.ExecutablePath = app.ExecutablePath ?? string.Empty;
+                    p.BoostPercent = 100;
+                    p.ApplyOnlyOnGameMonitor = true;
                 }
 
-                Grid.SetColumn(info, 0);
-                header.Children.Add(info);
-
-                StackPanel rightHead = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                CheckBox manageCb = Theme.CreateToggleSwitch("Управлять", ms.Enabled);
-                manageCb.Margin = new Thickness(0, 0, 12, 0);
-                manageCb.Click += delegate
+                if (p != null)
                 {
-                    ms.Enabled = manageCb.IsChecked == true;
+                    _settings.Profiles.Add(p);
+                    _settings.SetProfileEnabled(p, true);
+                    _selectedProfile = p;
                     _settings.Save();
+                    RefreshSidebarForTab();
+                    RefreshProfileEditor();
+                    _trayService.RebuildProfilesMenu(_settings.Profiles);
                     _monitorService.EvaluateNow(true);
-                };
-                rightHead.Children.Add(manageCb);
-
-                Slider sVib = null, sCon = null, sBri = null, sGam = null;
-
-                Button resetBtn = Theme.CreateGhostButton("Сброс", Theme.TextSecondary);
-                resetBtn.Padding = new Thickness(9, 3.5, 9, 3.5);
-                resetBtn.FontSize = 11.5;
-                resetBtn.Click += delegate
-                {
-                    if (sVib != null) sVib.Value = 0;
-                    if (sCon != null) sCon.Value = 0;
-                    if (sBri != null) sBri.Value = 0;
-                    if (sGam != null) sGam.Value = 100;
-                };
-                rightHead.Children.Add(resetBtn);
-
-                Grid.SetColumn(rightHead, 1);
-                header.Children.Add(rightHead);
-                block.Children.Add(header);
-
-                Action applyDesktopIfIdle = delegate
-                {
-                    _settings.Save();
-                    if (_monitorService.CurrentActiveProfile == null && ms.Enabled)
-                    {
-                        _vibranceManager.ApplyColorProfile(cDev, ms.DesktopBoostPercent, ms.DesktopContrast, ms.DesktopBrightness, ms.DesktopGammaPercent, true);
-                    }
-                };
-
-                sVib = AddSliderRow(block, "Насыщенность", 0, 100, ms.DesktopBoostPercent,
-                    delegate(int v) { return cDev.FormatNativeValue(v); },
-                    delegate(string text, out int parsed) { return TryParseDeviceNativeBoost(cDev, text, out parsed); },
-                    delegate(int v) { ms.DesktopBoostPercent = v; applyDesktopIfIdle(); });
-
-                sCon = AddSliderRow(block, "Контраст", -50, 50, ms.DesktopContrast,
-                    delegate(int v) { return FormatSigned(v); },
-                    delegate(string text, out int parsed) { return TryParseSignedInt(text, -50, 50, out parsed); },
-                    delegate(int v) { ms.DesktopContrast = v; applyDesktopIfIdle(); });
-
-                sBri = AddSliderRow(block, "Яркость", -50, 50, ms.DesktopBrightness,
-                    delegate(int v) { return FormatSigned(v); },
-                    delegate(string text, out int parsed) { return TryParseSignedInt(text, -50, 50, out parsed); },
-                    delegate(int v) { ms.DesktopBrightness = v; applyDesktopIfIdle(); });
-
-                sGam = AddSliderRow(block, "Гамма", 50, 200, ms.DesktopGammaPercent,
-                    delegate(int v) { return string.Format(CultureInfo.InvariantCulture, "{0:0.00}", v / 100.0); },
-                    delegate(string text, out int parsed) { return TryParseGammaPercent(text, out parsed); },
-                    delegate(int v) { ms.DesktopGammaPercent = v; applyDesktopIfIdle(); });
-
-                Border card = new Border
-                {
-                    Background = Theme.BgCard,
-                    BorderBrush = Theme.BorderSubtle,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(12),
-                    Padding = new Thickness(16, 14, 16, 6),
-                    Margin = new Thickness(0, 0, 0, 12),
-                    Child = block
-                };
-                _monitorsListPanel.Children.Add(card);
-            }
-        }
-
-        // ==================== TAB 3: SETTINGS ====================
-
-        private UIElement BuildSettingsView()
-        {
-            ScrollViewer scroll = new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-            };
-
-            StackPanel root = new StackPanel();
-
-            root.Children.Add(new TextBlock
-            {
-                Text = "Настройки приложения",
-                FontSize = 14,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Theme.TextPrimary,
-                Margin = new Thickness(2, 0, 0, 12)
-            });
-
-            _settings.AutoStartWithWindows = AutoStartService.IsEnabled();
-
-            StackPanel togglesCardStack = new StackPanel();
-
-            AddSettingRow(togglesCardStack, "Автозапуск вместе с Windows", _settings.AutoStartWithWindows, true, delegate(bool val)
-            {
-                if (AutoStartService.SetEnabled(val))
-                {
-                    _settings.AutoStartWithWindows = val;
-                    _settings.Save();
                 }
-            });
-
-            AddSettingRow(togglesCardStack, "Запускать свёрнутым в системный трей", _settings.StartMinimized, true, delegate(bool val)
-            {
-                _settings.StartMinimized = val;
-                _settings.Save();
-            });
-
-            AddSettingRow(togglesCardStack, "Сворачивать в трей при закрытии окна", _settings.MinimizeToTray, true, delegate(bool val)
-            {
-                _settings.MinimizeToTray = val;
-                _settings.Save();
-            });
-
-            AddSettingRow(togglesCardStack, "Восстанавливать рабочий стол при выходе", _settings.RestoreDesktopOnExit, true, delegate(bool val)
-            {
-                _settings.RestoreDesktopOnExit = val;
-                _settings.Save();
-            });
-
-            AddSettingRow(togglesCardStack, "Не сбрасывать при Alt+Tab, пока игра запущена", _settings.KeepVibranceOnAltTab, false, delegate(bool val)
-            {
-                _settings.KeepVibranceOnAltTab = val;
-                _settings.Save();
-                _monitorService.EvaluateNow(true);
-            });
-
-            Border togglesCard = new Border
-            {
-                Background = Theme.BgCard,
-                BorderBrush = Theme.BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(16, 4, 16, 4),
-                Margin = new Thickness(0, 0, 0, 14),
-                Child = togglesCardStack
-            };
-            root.Children.Add(togglesCard);
-
-            // Backup & Config Card
-            StackPanel cfgStack = new StackPanel();
-            WrapPanel cfgRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-
-            Button exportAllBtn = Theme.CreateButton("Экспорт всех профилей", true);
-            exportAllBtn.Margin = new Thickness(0, 0, 8, 6);
-            exportAllBtn.Click += delegate { ExportAllProfilesDialog(); };
-            cfgRow.Children.Add(exportAllBtn);
-
-            Button importAllBtn = Theme.CreateButton("Импорт из .json", false);
-            importAllBtn.Margin = new Thickness(0, 0, 8, 6);
-            importAllBtn.Click += delegate { ImportProfilesFromFileDialog(); };
-            cfgRow.Children.Add(importAllBtn);
-
-            Button openFolderBtn = Theme.CreateGhostButton("Папка настроек", Theme.TextSecondary);
-            openFolderBtn.Margin = new Thickness(0, 0, 0, 6);
-            openFolderBtn.Click += delegate
-            {
-                try
-                {
-                    if (!Directory.Exists(AppSettings.SettingsDirectory)) Directory.CreateDirectory(AppSettings.SettingsDirectory);
-                    Process.Start("explorer.exe", AppSettings.SettingsDirectory);
-                }
-                catch
-                {
-                }
-            };
-            cfgRow.Children.Add(openFolderBtn);
-            cfgStack.Children.Add(cfgRow);
-
-            cfgStack.Children.Add(new TextBlock
-            {
-                Text = AppSettings.SettingsFilePath,
-                FontSize = 11,
-                Foreground = Theme.TextMuted
-            });
-
-            Border cfgCard = new Border
-            {
-                Background = Theme.BgCard,
-                BorderBrush = Theme.BorderSubtle,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(16, 14, 16, 12),
-                Child = cfgStack
-            };
-            root.Children.Add(cfgCard);
-
-            scroll.Content = root;
-            return scroll;
-        }
-
-        private static void AddSettingRow(Panel parent, string label, bool initial, bool withDivider, Action<bool> onChanged)
-        {
-            Grid row = new Grid { Margin = new Thickness(0, 10, 0, 10) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            TextBlock lbl = new TextBlock
-            {
-                Text = label,
-                FontSize = 13,
-                Foreground = Theme.TextPrimary,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(lbl, 0);
-            row.Children.Add(lbl);
-
-            CheckBox sw = Theme.CreateToggleSwitch(string.Empty, initial);
-            sw.Click += delegate { onChanged(sw.IsChecked == true); };
-            Grid.SetColumn(sw, 1);
-            row.Children.Add(sw);
-
-            parent.Children.Add(row);
-
-            if (withDivider)
-            {
-                parent.Children.Add(new Border { Height = 1, Background = Theme.BorderSubtle });
             }
-        }
-
-        // ==================== ACTIONS & STATE ====================
-
-        public void ToggleMonitoring()
-        {
-            _settings.IsMonitoringEnabled = !_settings.IsMonitoringEnabled;
-            _settings.Save();
-            if (_masterToggleSwitch != null)
-            {
-                _masterToggleSwitch.IsChecked = _settings.IsMonitoringEnabled;
-            }
-            _monitorService.EvaluateNow(true);
-        }
-
-        public void RefreshDisplays()
-        {
-            _vibranceManager.RefreshDisplays();
-            RefreshMonitorsList();
-            RefreshProfileEditor();
-            _monitorService.EvaluateNow(true);
-        }
-
-        public void ShowAndActivate()
-        {
-            Show();
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            Activate();
-            Topmost = true;
-            Topmost = false;
-            Focus();
-            Theme.AnimateFadeOnly(this, 0.0, 160);
-        }
-
-        public void ExitApplication()
-        {
-            StopPreviewTest();
-            _allowClose = true;
-            Close();
         }
 
         private void OnMonitorStateChanged(object sender, MonitorStateChangedEventArgs e)
         {
             Dispatcher.BeginInvoke(new Action(delegate
             {
-                string status;
+                UpdateTitleStatusBadge(e.ActiveProfile, e.IsPaused);
+
+                string trayStatus;
                 if (e.IsPaused)
                 {
-                    _statusDot.Fill = Theme.AmberText;
-                    _statusLabel.Text = "Пауза";
-                    _statusLabel.Foreground = Theme.AmberText;
-                    status = "Пауза";
+                    trayStatus = Loc.T("TitleStatusPaused").Replace("● ", "");
                 }
                 else if (e.ActiveProfile != null)
                 {
-                    string name = string.IsNullOrEmpty(e.ActiveProfile.Name) ? e.ActiveProfile.ProcessName : e.ActiveProfile.Name;
-                    _statusDot.Fill = Theme.AccentOrange;
-                    _statusLabel.Text = name;
-                    _statusLabel.Foreground = Theme.AccentOrangeLight;
-                    status = name;
+                    trayStatus = string.IsNullOrEmpty(e.ActiveProfile.Name) ? e.ActiveProfile.ProcessName : e.ActiveProfile.Name;
                 }
                 else
                 {
-                    _statusDot.Fill = Theme.TextMuted;
-                    _statusLabel.Text = "Рабочий стол";
-                    _statusLabel.Foreground = Theme.TextSecondary;
-                    status = "Рабочий стол";
+                    trayStatus = Loc.T("TrayStatusDesktop");
                 }
-
-                _trayService.UpdateStatus(status, _settings.IsMonitoringEnabled);
+                _trayService.UpdateStatus(trayStatus, _settings.IsMonitoringEnabled);
             }));
+        }
+
+        private void UpdateTitleStatusBadge(GameProfile activeProfile, bool isPaused)
+        {
+            if (_titleStatusBadge == null || _titleStatusDot == null || _titleStatusText == null) return;
+
+            if (isPaused)
+            {
+                _titleStatusDot.Fill = Theme.AmberText;
+                _titleStatusText.Text = Loc.T("TitleStatusPaused").Replace("● ", "");
+                _titleStatusText.Foreground = Theme.AmberText;
+            }
+            else if (activeProfile != null)
+            {
+                string game = string.IsNullOrEmpty(activeProfile.Name) ? activeProfile.ProcessName : activeProfile.Name;
+                _titleStatusDot.Fill = Theme.EmeraldText;
+                _titleStatusText.Text = Loc.T("TitleStatusActive").Replace("● ", "") + " · " + game;
+                _titleStatusText.Foreground = Theme.EmeraldText;
+            }
+            else
+            {
+                _titleStatusDot.Fill = Theme.EmeraldText;
+                _titleStatusText.Text = Loc.T("TitleStatusActive").Replace("● ", "");
+                _titleStatusText.Foreground = Theme.EmeraldText;
+            }
+
+            if (_settingsServiceBadge != null && _settingsServiceText != null)
+            {
+                _settingsServiceText.Text = isPaused ? Loc.T("SettingsServicePaused") : Loc.T("SettingsServiceRunning");
+                _settingsServiceText.Foreground = isPaused ? Theme.AmberText : Theme.EmeraldText;
+                _settingsServiceBadge.Background = isPaused ? Theme.AmberBg : Theme.EmeraldBg;
+                _settingsServiceBadge.BorderBrush = isPaused ? Theme.BrushFromHex("#33FBBF24") : Theme.EmeraldBorder;
+            }
         }
 
         private string FormatPrimaryNativeBoost(int boostPercent)
@@ -1466,8 +2624,8 @@ namespace VibranceMaster.UI
         {
             if (profile == null) return;
             SaveFileDialog dlg = new SaveFileDialog();
-            dlg.Title = "Сохранить профиль в файл";
-            dlg.Filter = "Профиль VibranceMaster (*.json)|*.json";
+            dlg.Title = Loc.T("ProfilesExportPreset");
+            dlg.Filter = "VibranceMaster Profile (*.json)|*.json";
             string safeName = string.IsNullOrEmpty(profile.Name) ? profile.ProcessName : profile.Name;
             foreach (char c in System.IO.Path.GetInvalidFileNameChars())
             {
@@ -1479,7 +2637,7 @@ namespace VibranceMaster.UI
             {
                 if (AppSettings.ExportSingleProfile(profile, dlg.FileName))
                 {
-                    MessageBox.Show("Профиль сохранён:\n" + dlg.FileName, "VibranceMaster", MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageBox.Show(Loc.T("DialogExportSuccess") + "\n" + dlg.FileName, "VibranceMaster", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
             }
         }
@@ -1487,15 +2645,15 @@ namespace VibranceMaster.UI
         private void ExportAllProfilesDialog()
         {
             SaveFileDialog dlg = new SaveFileDialog();
-            dlg.Title = "Экспорт всех профилей и настроек";
-            dlg.Filter = "Конфигурация VibranceMaster (*.json)|*.json";
+            dlg.Title = Loc.T("SettingsExportAll");
+            dlg.Filter = "VibranceMaster Backup (*.json)|*.json";
             dlg.FileName = "vibrancemaster_backup.json";
 
             if (dlg.ShowDialog(this) == true)
             {
                 if (_settings.ExportAllProfiles(dlg.FileName))
                 {
-                    MessageBox.Show("Все профили экспортированы:\n" + dlg.FileName, "VibranceMaster", MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageBox.Show(Loc.T("DialogExportSuccess") + "\n" + dlg.FileName, "VibranceMaster", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
             }
         }
@@ -1503,15 +2661,15 @@ namespace VibranceMaster.UI
         private void ImportProfilesFromFileDialog()
         {
             OpenFileDialog dlg = new OpenFileDialog();
-            dlg.Title = "Импорт профиля или резервной копии (.json)";
-            dlg.Filter = "Файлы профилей (*.json)|*.json|Все файлы (*.*)|*.*";
+            dlg.Title = Loc.T("SettingsImportBackup");
+            dlg.Filter = "Profile Files (*.json)|*.json|All Files (*.*)|*.*";
 
             if (dlg.ShowDialog(this) == true)
             {
                 List<GameProfile> imported = AppSettings.ImportProfilesFromFile(dlg.FileName);
                 if (imported.Count == 0)
                 {
-                    MessageBox.Show("Не удалось найти профили в выбранном файле.", "VibranceMaster", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBox.Show(Loc.T("DialogErrorTitle"), "VibranceMaster", MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
 
@@ -1523,8 +2681,6 @@ namespace VibranceMaster.UI
 
                 _selectedProfile = imported[0];
                 _settings.Save();
-                RefreshProfileList();
-                RefreshProfileEditor();
                 _trayService.RebuildProfilesMenu(_settings.Profiles);
                 SwitchTab(0);
             }
@@ -1629,12 +2785,13 @@ namespace VibranceMaster.UI
                 if (!_shownTrayTipOnce)
                 {
                     _shownTrayTipOnce = true;
-                    _trayService.ShowBalloon("VibranceMaster", "Свёрнуто в системный трей.");
+                    _trayService.ShowBalloon("VibranceMaster", Loc.T("StatusTrayActive"));
                 }
                 return;
             }
 
             StopPreviewTest();
+            CloseIdentifyOverlays();
             _monitorService.Stop();
             if (_settings.RestoreDesktopOnExit)
             {
@@ -1644,6 +2801,208 @@ namespace VibranceMaster.UI
             _settings.Save();
             _trayService.Dispose();
             _vibranceManager.Dispose();
+        }
+
+        // ==================== WIN32 MAXIMIZE / TASKBAR BOUNDS ====================
+
+        private const int WM_GETMINMAXINFO = 0x0024;
+        private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+        private const uint ABM_GETTASKBARPOS = 0x00000005;
+        private const int ABE_LEFT = 0;
+        private const int ABE_TOP = 1;
+        private const int ABE_RIGHT = 2;
+        private const int ABE_BOTTOM = 3;
+        private const int SM_CXSIZEFRAME = 32;
+        private const int SM_CXPADDEDBORDER = 92;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        [DllImport("shell32.dll", SetLastError = true)]
+        private static extern IntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int x;
+            public int y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int left;
+            public int top;
+            public int right;
+            public int bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MINMAXINFO
+        {
+            public POINT ptReserved;
+            public POINT ptMaxSize;
+            public POINT ptMaxPosition;
+            public POINT ptMinTrackSize;
+            public POINT ptMaxTrackSize;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct APPBARDATA
+        {
+            public int cbSize;
+            public IntPtr hWnd;
+            public int uCallbackMessage;
+            public int uEdge;
+            public RECT rc;
+            public int lParam;
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_GETMINMAXINFO)
+            {
+                WmGetMinMaxInfo(hwnd, lParam);
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        private static void WmGetMinMaxInfo(IntPtr hwnd, IntPtr lParam)
+        {
+            MINMAXINFO mmi = (MINMAXINFO)Marshal.PtrToStructure(lParam, typeof(MINMAXINFO));
+            IntPtr monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+
+            if (monitor != IntPtr.Zero)
+            {
+                MONITORINFO monitorInfo = new MONITORINFO();
+                monitorInfo.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                if (GetMonitorInfo(monitor, ref monitorInfo))
+                {
+                    RECT rcWork = monitorInfo.rcWork;
+                    RECT rcMonitor = monitorInfo.rcMonitor;
+
+                    int workLeft = rcWork.left;
+                    int workTop = rcWork.top;
+                    int workRight = rcWork.right;
+                    int workBottom = rcWork.bottom;
+
+                    try
+                    {
+                        APPBARDATA abd = new APPBARDATA();
+                        abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+                        if (SHAppBarMessage(ABM_GETTASKBARPOS, ref abd) != IntPtr.Zero)
+                        {
+                            if (abd.rc.left >= rcMonitor.left - 10 &&
+                                abd.rc.right <= rcMonitor.right + 10 &&
+                                abd.rc.top >= rcMonitor.top - 10 &&
+                                abd.rc.bottom <= rcMonitor.bottom + 10)
+                            {
+                                if (abd.uEdge == ABE_TOP || (abd.rc.top <= rcMonitor.top + 4 && abd.rc.bottom < rcMonitor.top + 140))
+                                {
+                                    workTop = Math.Max(workTop, abd.rc.bottom);
+                                }
+                                else if (abd.uEdge == ABE_BOTTOM)
+                                {
+                                    workBottom = Math.Min(workBottom, abd.rc.top);
+                                }
+                                else if (abd.uEdge == ABE_LEFT)
+                                {
+                                    workLeft = Math.Max(workLeft, abd.rc.right);
+                                }
+                                else if (abd.uEdge == ABE_RIGHT)
+                                {
+                                    workRight = Math.Min(workRight, abd.rc.left);
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    int framePx = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    mmi.ptMaxPosition.x = (workLeft - rcMonitor.left) - framePx;
+                    mmi.ptMaxPosition.y = (workTop - rcMonitor.top) - framePx;
+                    mmi.ptMaxSize.x = (workRight - workLeft) + (2 * framePx);
+                    mmi.ptMaxSize.y = (workBottom - workTop) + (2 * framePx);
+                }
+            }
+
+            Marshal.StructureToPtr(mmi, lParam, true);
+        }
+    }
+
+    internal sealed class IdentifyOverlayWindow : Window
+    {
+        public IdentifyOverlayWindow(int displayNumber, bool isPrimary, System.Drawing.Rectangle workingArea, double scaleX, double scaleY)
+        {
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            Background = System.Windows.Media.Brushes.Transparent;
+            Topmost = true;
+            ShowInTaskbar = false;
+            IsHitTestVisible = false;
+            Width = 150;
+            Height = 150;
+
+            double areaLeft = workingArea.Left * scaleX;
+            double areaTop = workingArea.Top * scaleY;
+            double areaWidth = workingArea.Width * scaleX;
+            double areaHeight = workingArea.Height * scaleY;
+
+            Left = areaLeft + (areaWidth - Width) / 2.0;
+            Top = areaTop + (areaHeight - Height) / 2.0;
+
+            StackPanel sp = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            sp.Children.Add(new TextBlock
+            {
+                Text = displayNumber.ToString(CultureInfo.InvariantCulture),
+                FontSize = 54,
+                FontWeight = FontWeights.Bold,
+                Foreground = Theme.TextPrimary,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            if (isPrimary)
+            {
+                sp.Children.Add(new TextBlock
+                {
+                    Text = "PRIMARY",
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Theme.AccentOrange,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, -4, 0, 0)
+                });
+            }
+
+            Content = new Border
+            {
+                Background = Theme.BrushFromHex("#E013161F"),
+                BorderBrush = Theme.AccentOrange,
+                BorderThickness = new Thickness(2),
+                CornerRadius = new CornerRadius(16),
+                Child = sp
+            };
         }
     }
 }

@@ -11,6 +11,7 @@
     <OutputPath>bin\$(Configuration)\</OutputPath>
     <Optimize>true</Optimize>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>Assets\app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
@@ -35,6 +36,8 @@
     <Compile Include="Services\WindowMonitorService.cs" />
     <Compile Include="Services\AutoStartService.cs" />
     <Compile Include="Services\TrayIconService.cs" />
+    <Compile Include="Services\Localization.cs" />
+    <Compile Include="Services\UpdateCheckerService.cs" />
     <Compile Include="UI\Theme.cs" />
     <Compile Include="UI\ProcessPickerWindow.cs" />
     <Compile Include="UI\MainWindow.cs" />

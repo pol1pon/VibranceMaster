@@ -24,6 +24,8 @@ $sources = @(
     (Join-Path $projectDir "Services\WindowMonitorService.cs"),
     (Join-Path $projectDir "Services\AutoStartService.cs"),
     (Join-Path $projectDir "Services\TrayIconService.cs"),
+    (Join-Path $projectDir "Services\Localization.cs"),
+    (Join-Path $projectDir "Services\UpdateCheckerService.cs"),
     (Join-Path $projectDir "UI\Theme.cs"),
     (Join-Path $projectDir "UI\ProcessPickerWindow.cs"),
     (Join-Path $projectDir "UI\MainWindow.cs")
@@ -43,6 +45,7 @@ $refs = @(
 )
 
 $iconPath = Join-Path $projectDir "Assets\app.ico"
+$manifestPath = Join-Path $projectDir "Assets\app.manifest"
 
 $argsList = @(
     "/nologo",
@@ -54,6 +57,10 @@ $argsList = @(
 
 if (Test-Path $iconPath) {
     $argsList += "/win32icon:$iconPath"
+}
+
+if (Test-Path $manifestPath) {
+    $argsList += "/win32manifest:$manifestPath"
 }
 
 foreach ($r in $refs) {

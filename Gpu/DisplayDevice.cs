@@ -8,6 +8,7 @@ namespace VibranceMaster.Gpu
         public string DeviceName { get; set; }
         public string FriendlyName { get; set; }
         public string ResolutionText { get; set; }
+        public int RefreshRateHz { get; set; }
         public bool IsPrimary { get; set; }
         public GpuVendor Vendor { get; set; }
 

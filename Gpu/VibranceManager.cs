@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using VibranceMaster.Models;
 
@@ -78,6 +79,7 @@ namespace VibranceMaster.Gpu
                     {
                         dev.IsPrimary = scr.Primary;
                         dev.ResolutionText = string.Format("{0}x{1}", scr.Bounds.Width, scr.Bounds.Height);
+                        dev.RefreshRateHz = GetDisplayRefreshRate(dev.DeviceName);
                         break;
                     }
                 }
@@ -94,6 +96,7 @@ namespace VibranceMaster.Gpu
                     sim.DeviceName = scr.DeviceName;
                     sim.FriendlyName = string.Format("Монитор {0} ({1})", i + 1, scr.DeviceName.Replace(@"\\.\", ""));
                     sim.ResolutionText = string.Format("{0}x{1}", scr.Bounds.Width, scr.Bounds.Height);
+                    sim.RefreshRateHz = GetDisplayRefreshRate(sim.DeviceName);
                     sim.IsPrimary = scr.Primary;
                     sim.Vendor = GpuVendor.Simulated;
                     sim.MinRaw = 0;
@@ -182,6 +185,66 @@ namespace VibranceMaster.Gpu
             _gammaController.Dispose();
             _nvidia.Dispose();
             _amd.Dispose();
+        }
+
+        private const int ENUM_CURRENT_SETTINGS = -1;
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string dmDeviceName;
+            public short dmSpecVersion;
+            public short dmDriverVersion;
+            public short dmSize;
+            public short dmDriverExtra;
+            public int dmFields;
+            public int dmPositionX;
+            public int dmPositionY;
+            public int dmDisplayOrientation;
+            public int dmDisplayFixedOutput;
+            public short dmColor;
+            public short dmDuplex;
+            public short dmYResolution;
+            public short dmTTOption;
+            public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string dmFormName;
+            public short dmLogPixels;
+            public int dmBitsPerPel;
+            public int dmPelsWidth;
+            public int dmPelsHeight;
+            public int dmDisplayFlags;
+            public int dmDisplayFrequency;
+            public int dmICMMethod;
+            public int dmICMIntent;
+            public int dmMediaType;
+            public int dmDitherType;
+            public int dmReserved1;
+            public int dmReserved2;
+            public int dmPanningWidth;
+            public int dmPanningHeight;
+        }
+
+        private static int GetDisplayRefreshRate(string deviceName)
+        {
+            if (string.IsNullOrEmpty(deviceName)) return 0;
+            try
+            {
+                DEVMODE dm = new DEVMODE();
+                dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+                if (EnumDisplaySettings(deviceName, ENUM_CURRENT_SETTINGS, ref dm))
+                {
+                    return dm.dmDisplayFrequency;
+                }
+            }
+            catch
+            {
+            }
+            return 0;
         }
     }
 }

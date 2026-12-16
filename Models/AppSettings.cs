@@ -224,6 +224,9 @@ namespace VibranceMaster.Models
         public bool KeepVibranceOnAltTab { get; set; }
 
         [DataMember]
+        public string Language { get; set; }
+
+        [DataMember]
         public List<MonitorSetting> Monitors { get; set; }
 
         [DataMember]
@@ -232,11 +235,12 @@ namespace VibranceMaster.Models
         public AppSettings()
         {
             IsMonitoringEnabled = true;
-            StartMinimized = false;
+            StartMinimized = true;
             MinimizeToTray = true;
             AutoStartWithWindows = false;
             RestoreDesktopOnExit = true;
             KeepVibranceOnAltTab = false;
+            Language = "ru";
             Monitors = new List<MonitorSetting>();
             Profiles = new List<GameProfile>();
         }
@@ -339,6 +343,7 @@ namespace VibranceMaster.Models
 
         private static void NormalizeLoaded(AppSettings loaded)
         {
+            if (string.IsNullOrEmpty(loaded.Language)) loaded.Language = "ru";
             if (loaded.Monitors == null) loaded.Monitors = new List<MonitorSetting>();
             if (loaded.Profiles == null) loaded.Profiles = new List<GameProfile>();
             foreach (MonitorSetting m in loaded.Monitors)
