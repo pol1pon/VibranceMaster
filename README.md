@@ -48,21 +48,21 @@
 Управление пресетами, выбор целевых дисплеев с независимыми карточками калибровки, добавление игр по `.exe` или из списка запущенных окон и предпросмотр на 3 секунды:
 
 <p align="center">
-  <img src="docs/screenshots/tab_profiles.png" alt="Вкладка Профили — VibranceMaster" width="820" />
+  <img src="docs/screenshots/tab_profiles.png?raw=true&v=1.1.1" alt="Вкладка Профили — VibranceMaster" width="820" />
 </p>
 
 ### Независимое управление мониторами
 Отдельные базовые параметры рабочего стола для каждого подключённого дисплея с автоматическим определением GPU, разрешения, частоты обновления и кнопкой определения экрана:
 
 <p align="center">
-  <img src="docs/screenshots/tab_monitors.png" alt="Вкладка Мониторы — VibranceMaster" width="820" />
+  <img src="docs/screenshots/tab_monitors.png?raw=true&v=1.1.1" alt="Вкладка Мониторы — VibranceMaster" width="820" />
 </p>
 
 ### Настройки, язык, автозапуск и бэкап
 Выбор языка (`Русский` / `English`), автозапуск с Windows, поведение при закрытии и Alt+Tab, а также экспорт/импорт всех профилей в `.json`:
 
 <p align="center">
-  <img src="docs/screenshots/tab_settings.png" alt="Вкладка Настройки — VibranceMaster" width="820" />
+  <img src="docs/screenshots/tab_settings.png?raw=true&v=1.1.1" alt="Вкладка Настройки — VibranceMaster" width="820" />
 </p>
 
 ---
