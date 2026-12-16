@@ -2461,6 +2461,44 @@ namespace VibranceMaster.UI
             _monitorService.SetPreviewMode(false);
         }
 
+        private void ApplyMonitorBaselineToNewProfile(GameProfile profile)
+        {
+            if (profile == null) return;
+            profile.ApplyOnlyOnGameMonitor = true;
+            profile.UsePerMonitorOverrides = true;
+            profile.MonitorOverrides.Clear();
+
+            if (_vibranceManager.Displays.Count == 0)
+            {
+                profile.BoostPercent = 0;
+                profile.Contrast = 0;
+                profile.Brightness = 0;
+                profile.GammaPercent = 100;
+                return;
+            }
+
+            DisplayDevice primaryDev = _vibranceManager.Displays[0];
+            MonitorSetting primaryMs = _monitorService.GetOrCreateMonitorSetting(primaryDev);
+            profile.BoostPercent = primaryMs.DesktopBoostPercent;
+            profile.Contrast = primaryMs.DesktopContrast;
+            profile.Brightness = primaryMs.DesktopBrightness;
+            profile.GammaPercent = primaryMs.DesktopGammaPercent;
+
+            for (int i = 0; i < _vibranceManager.Displays.Count; i++)
+            {
+                DisplayDevice dev = _vibranceManager.Displays[i];
+                MonitorSetting ms = _monitorService.GetOrCreateMonitorSetting(dev);
+                MonitorOverride ov = new MonitorOverride();
+                ov.DeviceName = dev.DeviceName;
+                ov.Enabled = (i == 0);
+                ov.BoostPercent = ms.DesktopBoostPercent;
+                ov.Contrast = ms.DesktopContrast;
+                ov.Brightness = ms.DesktopBrightness;
+                ov.GammaPercent = ms.DesktopGammaPercent;
+                profile.MonitorOverrides.Add(ov);
+            }
+        }
+
         private void AddProfileFromExe()
         {
             OpenFileDialog dlg = new OpenFileDialog();
@@ -2475,8 +2513,7 @@ namespace VibranceMaster.UI
                 p.Name = procName;
                 p.ProcessName = procName;
                 p.ExecutablePath = fullPath;
-                p.BoostPercent = 100;
-                p.ApplyOnlyOnGameMonitor = true;
+                ApplyMonitorBaselineToNewProfile(p);
 
                 _settings.Profiles.Add(p);
                 _settings.SetProfileEnabled(p, true);
@@ -2503,8 +2540,7 @@ namespace VibranceMaster.UI
                     p.Name = procName;
                     p.ProcessName = procName;
                     p.ExecutablePath = picker.SelectedExePath;
-                    p.BoostPercent = 100;
-                    p.ApplyOnlyOnGameMonitor = true;
+                    ApplyMonitorBaselineToNewProfile(p);
                 }
                 else if (picker.SelectedApp != null)
                 {
@@ -2513,8 +2549,7 @@ namespace VibranceMaster.UI
                     p.Name = string.IsNullOrEmpty(app.WindowTitle) ? app.ProcessName : app.WindowTitle;
                     p.ProcessName = app.ProcessName;
                     p.ExecutablePath = app.ExecutablePath ?? string.Empty;
-                    p.BoostPercent = 100;
-                    p.ApplyOnlyOnGameMonitor = true;
+                    ApplyMonitorBaselineToNewProfile(p);
                 }
 
                 if (p != null)
