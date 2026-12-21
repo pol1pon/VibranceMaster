@@ -136,8 +136,8 @@ namespace VibranceMaster.UI
             root.SnapsToDevicePixels = false;
 
             Rectangle bgRect = new Rectangle();
-            bgRect.RadiusX = 10;
-            bgRect.RadiusY = 10;
+            bgRect.RadiusX = 16;
+            bgRect.RadiusY = 16;
             bgRect.Fill = BgCard;
             bgRect.Stroke = BorderSubtle;
             bgRect.StrokeThickness = 1;
@@ -175,7 +175,7 @@ namespace VibranceMaster.UI
             b.Background = bg;
             b.BorderBrush = border ?? BorderSubtle;
             b.BorderThickness = new Thickness(1);
-            b.CornerRadius = new CornerRadius(10);
+            b.CornerRadius = new CornerRadius(12);
             b.Padding = new Thickness(9, 3, 9, 3);
             b.VerticalAlignment = VerticalAlignment.Center;
             b.SnapsToDevicePixels = false;
@@ -235,8 +235,8 @@ namespace VibranceMaster.UI
             outer.SnapsToDevicePixels = false;
 
             Rectangle bgRect = new Rectangle();
-            bgRect.RadiusX = 8;
-            bgRect.RadiusY = 8;
+            bgRect.RadiusX = 12;
+            bgRect.RadiusY = 12;
             bgRect.Fill = bgBrush;
             bgRect.Stroke = borderBrush;
             bgRect.StrokeThickness = 1;
@@ -611,7 +611,7 @@ namespace VibranceMaster.UI
             Border frame = new Border();
             frame.Width = size;
             frame.Height = size;
-            frame.CornerRadius = new CornerRadius(size * 0.24);
+            frame.CornerRadius = new CornerRadius(size * 0.30);
             frame.Background = BrushFromHex("#171C2A");
             frame.BorderBrush = BrushFromHex("#2D3548");
             frame.BorderThickness = new Thickness(1);
@@ -767,8 +767,8 @@ namespace VibranceMaster.UI
             outer.SnapsToDevicePixels = false;
 
             Rectangle bgRect = new Rectangle();
-            bgRect.RadiusX = 6;
-            bgRect.RadiusY = 6;
+            bgRect.RadiusX = 10;
+            bgRect.RadiusY = 10;
             bgRect.Fill = BgNumericInput;
             bgRect.Stroke = BorderControl;
             bgRect.StrokeThickness = 1;
@@ -1060,7 +1060,7 @@ namespace VibranceMaster.UI
                         Background='{TemplateBinding Background}'
                         BorderBrush='Transparent'
                         BorderThickness='1'
-                        CornerRadius='6'
+                        CornerRadius='10'
                         Padding='{TemplateBinding Padding}'
                         SnapsToDevicePixels='False'>
                     <ContentPresenter/>
@@ -1159,21 +1159,21 @@ namespace VibranceMaster.UI
         private static ControlTemplate GetSecondaryButtonTemplate()
         {
             if (_cachedSecondaryButtonTemplate != null) return _cachedSecondaryButtonTemplate;
-            _cachedSecondaryButtonTemplate = BuildButtonTemplate(6, "#262C3C", "#3B445C", "#181C26", null);
+            _cachedSecondaryButtonTemplate = BuildButtonTemplate(10, "#262C3C", "#3B445C", "#181C26", null);
             return _cachedSecondaryButtonTemplate;
         }
 
         private static ControlTemplate GetGhostButtonTemplate()
         {
             if (_cachedGhostButtonTemplate != null) return _cachedGhostButtonTemplate;
-            _cachedGhostButtonTemplate = BuildButtonTemplate(6, "#1E2330", "#2E3548", "#171B26", null);
+            _cachedGhostButtonTemplate = BuildButtonTemplate(10, "#1E2330", "#2E3548", "#171B26", null);
             return _cachedGhostButtonTemplate;
         }
 
         private static ControlTemplate GetEditIconButtonTemplate()
         {
             if (_cachedEditIconButtonTemplate != null) return _cachedEditIconButtonTemplate;
-            _cachedEditIconButtonTemplate = BuildButtonTemplate(6, "#262C3C", "#FF6B1A", "#181C26", null);
+            _cachedEditIconButtonTemplate = BuildButtonTemplate(10, "#262C3C", "#FF6B1A", "#181C26", null);
             return _cachedEditIconButtonTemplate;
         }
 
@@ -1187,8 +1187,8 @@ namespace VibranceMaster.UI
                    TargetType='{x:Type Button}'>
     <Grid Background='Transparent' SnapsToDevicePixels='False'>
         <Rectangle x:Name='bd'
-                   RadiusX='6'
-                   RadiusY='6'
+                   RadiusX='10'
+                   RadiusY='10'
                    Fill='{TemplateBinding Background}'
                    Stroke='{TemplateBinding BorderBrush}'
                    StrokeThickness='1'
@@ -1223,7 +1223,7 @@ namespace VibranceMaster.UI
     <Border Background='#171B26'
             BorderBrush='#2E3548'
             BorderThickness='1'
-            CornerRadius='8'
+            CornerRadius='12'
             Padding='4'
             Margin='6'
             SnapsToDevicePixels='False'>
@@ -1248,7 +1248,7 @@ namespace VibranceMaster.UI
                    TargetType='{x:Type MenuItem}'>
     <Border x:Name='bd'
             Background='Transparent'
-            CornerRadius='5'
+            CornerRadius='8'
             Padding='12,7'
             Margin='0,1'
             SnapsToDevicePixels='False'>
@@ -1372,14 +1372,14 @@ namespace VibranceMaster.UI
         private static ControlTemplate GetTextBoxTemplate()
         {
             if (_cachedTextBoxTemplate != null) return _cachedTextBoxTemplate;
-            _cachedTextBoxTemplate = BuildRoundedTextBoxTemplate(6, "#262C3C", "#1A1F2B");
+            _cachedTextBoxTemplate = BuildRoundedTextBoxTemplate(10, "#262C3C", "#1A1F2B");
             return _cachedTextBoxTemplate;
         }
 
         private static ControlTemplate GetNumericBoxTemplate()
         {
             if (_cachedNumericBoxTemplate != null) return _cachedNumericBoxTemplate;
-            _cachedNumericBoxTemplate = BuildRoundedTextBoxTemplate(6, "#171B26", "#171B26");
+            _cachedNumericBoxTemplate = BuildRoundedTextBoxTemplate(10, "#171B26", "#171B26");
             return _cachedNumericBoxTemplate;
         }
 
@@ -1438,11 +1438,7 @@ namespace VibranceMaster.UI
                        SnapsToDevicePixels='False'/>
             <Ellipse x:Name='knob' Width='16' Height='16'
                      Fill='#A3B1C6' HorizontalAlignment='Left' VerticalAlignment='Center'
-                     Margin='3,0,0,0' SnapsToDevicePixels='False'>
-                <Ellipse.RenderTransform>
-                    <TranslateTransform x:Name='knobSlide' X='0'/>
-                </Ellipse.RenderTransform>
-            </Ellipse>
+                     Margin='3,0,0,0' SnapsToDevicePixels='False'/>
         </Grid>
         <ContentPresenter x:Name='cp' Margin='10,0,0,0' VerticalAlignment='Center' RecognizesAccessKey='True'/>
     </StackPanel>
@@ -1461,24 +1457,8 @@ namespace VibranceMaster.UI
             <Setter TargetName='track' Property='Fill' Value='#FF6B1A'/>
             <Setter TargetName='track' Property='Stroke' Value='#FF6B1A'/>
             <Setter TargetName='knob' Property='Fill' Value='#FFFFFF'/>
-            <Trigger.EnterActions>
-                <BeginStoryboard>
-                    <Storyboard>
-                        <DoubleAnimation Storyboard.TargetName='knobSlide' Storyboard.TargetProperty='X' To='18' Duration='0:0:0.21'>
-                            <DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseOut'/></DoubleAnimation.EasingFunction>
-                        </DoubleAnimation>
-                    </Storyboard>
-                </BeginStoryboard>
-            </Trigger.EnterActions>
-            <Trigger.ExitActions>
-                <BeginStoryboard>
-                    <Storyboard>
-                        <DoubleAnimation Storyboard.TargetName='knobSlide' Storyboard.TargetProperty='X' To='0' Duration='0:0:0.21'>
-                            <DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseOut'/></DoubleAnimation.EasingFunction>
-                        </DoubleAnimation>
-                    </Storyboard>
-                </BeginStoryboard>
-            </Trigger.ExitActions>
+            <Setter TargetName='knob' Property='HorizontalAlignment' Value='Right'/>
+            <Setter TargetName='knob' Property='Margin' Value='0,0,3,0'/>
         </Trigger>
         <Trigger Property='IsEnabled' Value='False'>
             <Setter Property='Opacity' Value='0.4'/>
@@ -1576,8 +1556,8 @@ namespace VibranceMaster.UI
                 <ControlTemplate TargetType='{x:Type ToggleButton}'>
                     <Grid Background='Transparent' SnapsToDevicePixels='False'>
                         <Rectangle x:Name='cbBorder'
-                                   RadiusX='6'
-                                   RadiusY='6'
+                                   RadiusX='10'
+                                   RadiusY='10'
                                    Fill='#1E2330'
                                    Stroke='#323B50'
                                    StrokeThickness='1'
@@ -1634,7 +1614,7 @@ namespace VibranceMaster.UI
                         Background='#171B26'
                         BorderBrush='#232836'
                         BorderThickness='1'
-                        CornerRadius='8'
+                        CornerRadius='12'
                         Padding='4'
                         Margin='0,4,0,4'>
                     <Border.Effect>
@@ -1679,7 +1659,7 @@ namespace VibranceMaster.UI
             <ControlTemplate TargetType='{x:Type ComboBoxItem}'>
                 <Border x:Name='itemBorder'
                         Background='{TemplateBinding Background}'
-                        CornerRadius='5'
+                        CornerRadius='8'
                         Padding='{TemplateBinding Padding}'
                         SnapsToDevicePixels='False'>
                     <ContentPresenter VerticalAlignment='Center'/>

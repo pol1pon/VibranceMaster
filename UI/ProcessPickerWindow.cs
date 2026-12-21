@@ -56,7 +56,7 @@ namespace VibranceMaster.UI
             chrome.CaptionHeight = 38;
             chrome.ResizeBorderThickness = new Thickness(5);
             chrome.GlassFrameThickness = new Thickness(0);
-            chrome.CornerRadius = new CornerRadius(8);
+            chrome.CornerRadius = new CornerRadius(12);
             WindowChrome.SetWindowChrome(this, chrome);
 
             KeyDown += delegate(object sender, KeyEventArgs e)

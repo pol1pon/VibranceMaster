@@ -8,7 +8,7 @@ namespace VibranceMaster.Services
 {
     public static class UpdateCheckerService
     {
-        public const string CurrentVersion = "1.1.1";
+        public const string CurrentVersion = "1.1.2";
         public const string ReleasesUrl = "https://github.com/pol1pon/VibranceMaster/releases";
         private const string LatestReleaseApiUrl = "https://api.github.com/repos/pol1pon/VibranceMaster/releases/latest";
 

@@ -110,7 +110,7 @@ namespace VibranceMaster.UI
             chrome.ResizeBorderThickness = new Thickness(6);
             chrome.GlassFrameThickness = new Thickness(0);
             chrome.UseAeroCaptionButtons = false;
-            chrome.CornerRadius = new CornerRadius(8);
+            chrome.CornerRadius = new CornerRadius(12);
             WindowChrome.SetWindowChrome(this, chrome);
 
             SourceInitialized += OnSourceInitialized;
@@ -391,7 +391,7 @@ namespace VibranceMaster.UI
                 Background = Theme.AccentOrangeSoftBg,
                 BorderBrush = Theme.BrushFromHex("#44FF6B1A"),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(9, 2.5, 9, 2.5),
                 Margin = new Thickness(8, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -537,7 +537,7 @@ namespace VibranceMaster.UI
             Grid.SetRow(contextHost, 2);
             sideGrid.Children.Add(contextHost);
 
-            // Bottom Action Area (optional Update Banner + Action Button + subtle v1.1.1)
+            // Bottom Action Area (optional Update Banner + Action Button + subtle v1.1.2)
             Border bottomWrap = new Border
             {
                 BorderBrush = Theme.BorderSubtle,
@@ -571,7 +571,7 @@ namespace VibranceMaster.UI
                 Background = Theme.AccentOrangeSoftBg,
                 BorderBrush = Theme.BrushFromHex("#44FF6B1A"),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(10, 8, 10, 8),
                 Margin = new Thickness(0, 0, 0, 10),
                 SnapsToDevicePixels = false,
@@ -611,7 +611,7 @@ namespace VibranceMaster.UI
         {
             Border item = new Border
             {
-                CornerRadius = new CornerRadius(7),
+                CornerRadius = new CornerRadius(11),
                 BorderThickness = new Thickness(1),
                 BorderBrush = System.Windows.Media.Brushes.Transparent,
                 Padding = new Thickness(0, 8, 8, 8),
@@ -780,7 +780,7 @@ namespace VibranceMaster.UI
                 ContentControl capturedOld = oldHost;
                 Panel.SetZIndex(capturedOld, 0);
                 capturedOld.IsHitTestVisible = false;
-                DoubleAnimation fadeOut = new DoubleAnimation(0.0, new Duration(TimeSpan.FromMilliseconds(160)));
+                DoubleAnimation fadeOut = new DoubleAnimation(0.0, new Duration(TimeSpan.FromMilliseconds(240)));
                 fadeOut.EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut };
                 fadeOut.Completed += delegate
                 {
@@ -794,9 +794,32 @@ namespace VibranceMaster.UI
                 Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
                 {
                     if (gen != _tabTransitionGeneration) return;
-                    Theme.AnimateFadeRise(newHost, 12.0, 260);
+                    Theme.AnimateFadeRise(newHost, 12.0, 380);
                 }));
             }
+        }
+
+        private int _contentSwapGeneration;
+
+        private void PrepareContentSwap(ContentControl host)
+        {
+            if (host == null) return;
+            _contentSwapGeneration++;
+            host.BeginAnimation(UIElement.OpacityProperty, null);
+            host.RenderTransform = null;
+            host.Opacity = 0.0;
+        }
+
+        private void PlayContentSwap(ContentControl host)
+        {
+            if (host == null) return;
+            host.UpdateLayout();
+            int gen = _contentSwapGeneration;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
+            {
+                if (gen != _contentSwapGeneration) return;
+                Theme.AnimateFadeRise(host, 12.0, 380);
+            }));
         }
 
         private void RefreshSidebarForTab()
@@ -881,10 +904,14 @@ namespace VibranceMaster.UI
                         bool changed = _selectedProfile == null || _selectedProfile.Id != captured.Id;
                         _selectedProfile = captured;
                         RefreshSidebarForTab();
+                        if (changed)
+                        {
+                            PrepareContentSwap(_profilesViewHost);
+                        }
                         RefreshProfileEditor();
                         if (changed)
                         {
-                            Theme.AnimateFadeOnly(_profilesViewHost, 0.35, 130);
+                            PlayContentSwap(_profilesViewHost);
                         }
                     };
 
@@ -923,10 +950,19 @@ namespace VibranceMaster.UI
                     Border item = Theme.CreateSidebarSelectableCard(sp, isSelected);
                     item.MouseLeftButtonDown += delegate
                     {
+                        bool changed = _selectedMonitorIndex != idx;
                         _selectedMonitorIndex = idx;
                         _monitorRevertSnapshot = null;
                         RefreshSidebarForTab();
+                        if (changed)
+                        {
+                            PrepareContentSwap(_monitorsViewHost);
+                        }
                         RefreshMonitorsView();
+                        if (changed)
+                        {
+                            PlayContentSwap(_monitorsViewHost);
+                        }
                     };
 
                     _sidebarListPanel.Children.Add(item);
@@ -1113,7 +1149,7 @@ namespace VibranceMaster.UI
                     Background = Theme.BgInput,
                     BorderBrush = Theme.BorderControl,
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(8),
+                    CornerRadius = new CornerRadius(12),
                     Padding = new Thickness(12, 10, 12, 10),
                     SnapsToDevicePixels = false,
                     Margin = new Thickness(i % 2 == 0 ? 0 : 6, 0, i % 2 == 1 || i == _vibranceManager.Displays.Count - 1 ? 0 : 6, i >= 2 ? 8 : 0)
@@ -1262,7 +1298,7 @@ namespace VibranceMaster.UI
                             Background = Theme.BgInput,
                             BorderBrush = Theme.BrushFromHex("#40FF6B1A"),
                             BorderThickness = new Thickness(1),
-                            CornerRadius = new CornerRadius(6),
+                            CornerRadius = new CornerRadius(10),
                             Padding = new Thickness(9, 4, 9, 4),
                             VerticalAlignment = VerticalAlignment.Center,
                             Child = badgeInner
